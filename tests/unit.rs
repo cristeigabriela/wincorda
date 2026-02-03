@@ -1,0 +1,1077 @@
+#![cfg(windows)]
+
+#[cfg(test)]
+mod tests {
+    use wincorda::{
+        CHAR, ComputableLength, MultiBuffer, NullTerminated, WCHAR,
+        error::{MultiBufferError, NullTerminatedError},
+    };
+
+    #[test]
+    fn compute_length_from_ptr() {
+        let str_u8_ptr: *const CHAR = b"hiii!\0" as _;
+        assert_eq!(str_u8_ptr.compute_length(0), Ok(5));
+
+        let str_u16: Vec<WCHAR> = b"hiii!\0".iter().copied().map(u16::from).collect();
+        let str_u16_ptr = str_u16.as_ptr();
+        assert_eq!(str_u16_ptr.compute_length(0), Ok(5));
+
+        // "Привет"
+        let str_u16_rus_ptr = b"\x1f\x04@\x048\x042\x045\x04B\x04\0\0".as_ptr().cast::<WCHAR>();
+        assert_eq!(str_u16_rus_ptr.compute_length(0), Ok(6));
+    }
+
+    #[test]
+    fn null_terminated_from_ptr() {
+        let str_ptr: *const CHAR = b"heeellloooo\0" as _;
+        let nt = NullTerminated::try_from(str_ptr);
+        assert!(nt.is_ok());
+
+        let nt = nt.unwrap();
+        assert!(nt.is_borrowed());
+        assert_eq!(nt, b"heeellloooo\0".as_slice());
+        assert_ne!(nt, b"bleeh!\0".as_slice());
+    }
+
+    #[test]
+    fn null_terminated_no_null_term_slice() {
+        let wiii: &[CHAR] = b"wiii!".as_slice();
+        let nt = NullTerminated::try_from(wiii);
+        assert_eq!(nt, Err(NullTerminatedError::NoNullTerminator));
+    }
+
+    #[test]
+    fn null_terminated_no_null_term_vec() {
+        let vec: Vec<CHAR> = b"wiii!".to_vec();
+        let nt = NullTerminated::try_from(vec);
+        assert_eq!(nt, Err(NullTerminatedError::NoNullTerminator));
+    }
+
+    #[test]
+    fn null_terminated_into_owned() {
+        let str_ptr: *const CHAR = b"hello\0" as _;
+        let borrowed = NullTerminated::try_from(str_ptr).unwrap();
+        assert!(borrowed.is_borrowed());
+
+        let owned = borrowed.into_owned();
+        assert!(owned.is_owned());
+    }
+
+    #[test]
+    fn string_from_null_terminated() {
+        let nt = NullTerminated::try_from(
+            b"\x1f\x04@\x048\x042\x045\x04B\x04\0\0".as_ptr().cast::<WCHAR>()
+        );
+        assert!(nt.is_ok());
+
+        let nt = nt.unwrap();
+        let string = String::from(nt);
+        assert_eq!(string, "Привет".to_string());
+    }
+
+    #[test]
+    fn null_terminated_from_slice() {
+        let slice: &[CHAR] = b"borrowed\0";
+        let nt = NullTerminated::try_from(slice).unwrap();
+        assert!(nt.is_borrowed()); // No allocation from slice
+        assert_eq!(nt, b"borrowed\0".as_slice());
+
+        let vec: Vec<CHAR> = b"owned\0".to_vec();
+        let nt = NullTerminated::try_from(vec).unwrap();
+        assert!(nt.is_owned());
+        assert_eq!(nt, b"owned\0".as_slice());
+    }
+
+    #[test]
+    fn null_terminated_from_string() {
+        let nt: NullTerminated<CHAR> = "hoh".to_string().into();
+        assert_eq!(nt, b"hoh\0");
+    }
+
+    #[test]
+    fn null_terminated_eq_str() {
+        let nt: NullTerminated<CHAR> = NullTerminated::try_from(b"hello\0".as_slice()).unwrap();
+
+        assert_eq!(nt, "hello");
+        assert_ne!(nt, "world");
+        assert_ne!(nt, "hell");
+        assert_ne!(nt, "hello!");
+
+        // Empty string comparison
+        let empty_nt: NullTerminated<CHAR> = NullTerminated::try_from(b"\0".as_slice()).unwrap();
+        assert_eq!(empty_nt, "");
+        assert_ne!(empty_nt, "a");
+    }
+
+    #[test]
+    fn null_terminated_eq_string() {
+        let nt: NullTerminated<CHAR> = NullTerminated::try_from(b"world\0".as_slice()).unwrap();
+
+        assert_eq!(nt, "world".to_string());
+        assert_ne!(nt, "hello".to_string());
+        assert_ne!(nt, "worl".to_string());
+        assert_ne!(nt, "world!".to_string());
+
+        // Empty string comparison
+        let empty_nt: NullTerminated<CHAR> = NullTerminated::try_from(b"\0".as_slice()).unwrap();
+        assert_eq!(empty_nt, String::new());
+        assert_ne!(empty_nt, "x".to_string());
+    }
+
+    #[test]
+    fn null_terminated_eq_str_wide() {
+        let data: Vec<WCHAR> = vec!['t' as u16, 'e' as u16, 's' as u16, 't' as u16, 0];
+        let nt: NullTerminated<WCHAR> = NullTerminated::try_from(data).unwrap();
+
+        assert_eq!(nt, "test");
+        assert_ne!(nt, "other");
+    }
+
+    #[test]
+    fn null_terminated_eq_string_wide() {
+        let data: Vec<WCHAR> = vec!['w' as u16, 'i' as u16, 'd' as u16, 'e' as u16, 0];
+        let nt: NullTerminated<WCHAR> = NullTerminated::try_from(data).unwrap();
+
+        assert_eq!(nt, "wide".to_string());
+        assert_ne!(nt, "narrow".to_string());
+    }
+
+    #[test]
+    fn multi_buffer_from_ptr() {
+        // "hello\0world\0\0" - two strings with double-null terminator
+        let data: &[CHAR] = b"hello\0world\0\0";
+        let ptr = data.as_ptr();
+
+        let mb = MultiBuffer::try_from(ptr);
+        assert!(mb.is_ok());
+
+        let mb = mb.unwrap();
+        assert!(mb.is_borrowed());
+
+        let strings: Vec<_> = mb.iter().collect();
+        assert_eq!(strings.len(), 2);
+        assert_eq!(strings[0], b"hello\0".as_slice());
+        assert_eq!(strings[1], b"world\0".as_slice());
+    }
+
+    #[test]
+    fn multi_buffer_iter() {
+        let data: &[CHAR] = b"one\0two\0three\0\0";
+        let mb = MultiBuffer::try_from(data).unwrap();
+
+        let strings: Vec<_> = mb.iter().collect();
+        assert_eq!(strings.len(), 3);
+        assert_eq!(strings[0], b"one\0".as_slice());
+        assert_eq!(strings[1], b"two\0".as_slice());
+        assert_eq!(strings[2], b"three\0".as_slice());
+    }
+
+    #[test]
+    fn multi_buffer_empty() {
+        // Just double-null (empty multi-buffer)
+        let data: &[CHAR] = b"\0\0";
+        let ptr = data.as_ptr();
+
+        let mb = MultiBuffer::try_from(ptr);
+        assert!(mb.is_ok());
+
+        let mb = mb.unwrap();
+        assert_eq!(mb.iter().count(), 0);
+    }
+
+    #[test]
+    fn multi_buffer_single_string() {
+        let data: &[CHAR] = b"only\0\0";
+        let ptr = data.as_ptr();
+
+        let mb = MultiBuffer::try_from(ptr).unwrap();
+        let strings: Vec<_> = mb.iter().collect();
+
+        assert_eq!(strings.len(), 1);
+        assert_eq!(strings[0], b"only\0".as_slice());
+    }
+
+    #[test]
+    fn multi_buffer_from_string_vec() {
+        let strings = vec!["foo".to_string(), "bar".to_string(), "baz".to_string()];
+        let mb: MultiBuffer<CHAR> = strings.into();
+
+        assert!(mb.is_owned());
+
+        let result: Vec<_> = mb.iter().collect();
+        assert_eq!(result.len(), 3);
+        assert_eq!(result[0], b"foo\0".as_slice());
+        assert_eq!(result[1], b"bar\0".as_slice());
+        assert_eq!(result[2], b"baz\0".as_slice());
+    }
+
+    #[test]
+    fn multi_buffer_wide_chars() {
+        let data: Vec<WCHAR> = vec![
+            'h' as u16, 'i' as u16, 0, 'b' as u16, 'y' as u16, 'e' as u16, 0, 0,
+        ];
+        let ptr = data.as_ptr();
+
+        let mb = MultiBuffer::try_from(ptr).unwrap();
+        assert!(mb.is_borrowed());
+
+        let strings: Vec<_> = mb.iter().collect();
+        assert_eq!(strings.len(), 2);
+
+        // String::from excludes the null terminator
+        let s1 = String::from(strings[0].clone());
+        let s2 = String::from(strings[1].clone());
+        assert_eq!(s1, "hi");
+        assert_eq!(s2, "bye");
+    }
+
+    #[test]
+    fn multi_buffer_into_owned() {
+        let data: &[CHAR] = b"test\0\0";
+        let borrowed = MultiBuffer::try_from(data).unwrap();
+        assert!(borrowed.is_borrowed());
+
+        let owned = borrowed.into_owned();
+        assert!(owned.is_owned());
+    }
+
+    #[test]
+    fn multi_buffer_to_vec() {
+        let data: &[CHAR] = b"a\0b\0c\0\0";
+        let mb = MultiBuffer::try_from(data).unwrap();
+
+        let vec = mb.to_vec();
+        assert_eq!(vec.len(), 3);
+    }
+
+    #[test]
+    fn multi_buffer_no_double_null_slice() {
+        let data: &[CHAR] = b"missing\0terminator";
+        let mb: Result<MultiBuffer<CHAR>, _> = MultiBuffer::try_from(data);
+        assert!(mb.is_err());
+        assert_eq!(mb.unwrap_err(), MultiBufferError::NoDoubleNullTerminator);
+    }
+
+    #[test]
+    fn multi_buffer_no_double_null_vec() {
+        let data: Vec<CHAR> = b"missing\0terminator".to_vec();
+        let mb: Result<MultiBuffer<CHAR>, _> = MultiBuffer::try_from(data);
+        assert!(mb.is_err());
+        assert_eq!(mb.unwrap_err(), MultiBufferError::NoDoubleNullTerminator);
+    }
+
+    #[test]
+    fn multi_buffer_from_str_slice() {
+        let strings: &[&str] = &["alpha", "beta", "gamma"];
+        let mb: MultiBuffer<CHAR> = strings.into();
+
+        assert!(mb.is_owned());
+
+        let result: Vec<_> = mb.iter().collect();
+        assert_eq!(result.len(), 3);
+        assert_eq!(result[0], b"alpha\0".as_slice());
+        assert_eq!(result[1], b"beta\0".as_slice());
+        assert_eq!(result[2], b"gamma\0".as_slice());
+    }
+
+    #[test]
+    fn multi_buffer_from_str_vec() {
+        let strings: Vec<&str> = vec!["one", "two"];
+        let mb: MultiBuffer<CHAR> = strings.into();
+
+        assert!(mb.is_owned());
+
+        let result: Vec<_> = mb.iter().collect();
+        assert_eq!(result.len(), 2);
+        assert_eq!(result[0], b"one\0".as_slice());
+        assert_eq!(result[1], b"two\0".as_slice());
+    }
+
+    #[test]
+    fn multi_buffer_eq_str_slice() {
+        let data: &[CHAR] = b"hello\0world\0\0";
+        let mb = MultiBuffer::try_from(data).unwrap();
+
+        let expected: &[&str] = &["hello", "world"];
+        assert_eq!(mb, expected);
+
+        let wrong: &[&str] = &["hello", "wrong"];
+        assert_ne!(mb, wrong);
+
+        let too_few: &[&str] = &["hello"];
+        assert_ne!(mb, too_few);
+
+        let too_many: &[&str] = &["hello", "world", "extra"];
+        assert_ne!(mb, too_many);
+    }
+
+    #[test]
+    fn multi_buffer_eq_string_slice() {
+        let data: &[CHAR] = b"foo\0bar\0\0";
+        let mb = MultiBuffer::try_from(data).unwrap();
+
+        let expected: &[String] = &["foo".to_string(), "bar".to_string()];
+        assert_eq!(mb, expected);
+
+        let wrong: &[String] = &["foo".to_string(), "baz".to_string()];
+        assert_ne!(mb, wrong);
+    }
+
+    #[test]
+    fn multi_buffer_eq_str_vec() {
+        let data: &[CHAR] = b"alpha\0beta\0\0";
+        let mb = MultiBuffer::try_from(data).unwrap();
+
+        let expected: Vec<&str> = vec!["alpha", "beta"];
+        assert_eq!(mb, expected);
+
+        let wrong: Vec<&str> = vec!["alpha", "gamma"];
+        assert_ne!(mb, wrong);
+    }
+
+    #[test]
+    fn multi_buffer_eq_string_vec() {
+        let data: &[CHAR] = b"one\0two\0three\0\0";
+        let mb = MultiBuffer::try_from(data).unwrap();
+
+        let expected: Vec<String> = vec!["one".to_string(), "two".to_string(), "three".to_string()];
+        assert_eq!(mb, expected);
+
+        let wrong: Vec<String> = vec!["one".to_string(), "two".to_string()];
+        assert_ne!(mb, wrong);
+    }
+
+    #[test]
+    fn multi_buffer_eq_empty() {
+        let data: &[CHAR] = b"\0\0";
+        let mb = MultiBuffer::try_from(data).unwrap();
+
+        let empty_slice: &[&str] = &[];
+        assert_eq!(mb, empty_slice);
+
+        let empty_vec: Vec<String> = vec![];
+        assert_eq!(mb, empty_vec);
+    }
+
+    #[test]
+    fn null_terminated_display() {
+        let nt: NullTerminated<CHAR> = NullTerminated::try_from(b"hello\0".as_slice()).unwrap();
+        assert_eq!(format!("{nt}"), "hello");
+
+        let empty: NullTerminated<CHAR> = NullTerminated::try_from(b"\0".as_slice()).unwrap();
+        assert_eq!(format!("{empty}"), "");
+    }
+
+    #[test]
+    fn null_terminated_display_wide() {
+        let data: Vec<WCHAR> = vec!['w' as u16, 'i' as u16, 'd' as u16, 'e' as u16, 0];
+        let nt: NullTerminated<WCHAR> = NullTerminated::try_from(data).unwrap();
+        assert_eq!(format!("{nt}"), "wide");
+    }
+
+    #[test]
+    fn multi_buffer_display() {
+        let data: &[CHAR] = b"foo\0bar\0baz\0\0";
+        let mb = MultiBuffer::try_from(data).unwrap();
+        assert_eq!(format!("{mb}"), "foo, bar, baz");
+
+        let single: &[CHAR] = b"only\0\0";
+        let mb_single = MultiBuffer::try_from(single).unwrap();
+        assert_eq!(format!("{mb_single}"), "only");
+
+        let empty: &[CHAR] = b"\0\0";
+        let mb_empty = MultiBuffer::try_from(empty).unwrap();
+        assert_eq!(format!("{mb_empty}"), "");
+    }
+
+    #[test]
+    fn multi_buffer_as_ptr() {
+        let data: &[CHAR] = b"a\0b\0\0";
+        let mb = MultiBuffer::try_from(data).unwrap();
+
+        // as_ptr for FFI
+        assert_eq!(mb.as_ptr(), data.as_ptr());
+
+        // as_slice for accessing raw data
+        assert_eq!(mb.as_slice().len(), 5); // "a\0b\0\0"
+        assert!(!mb.as_slice().is_empty());
+
+        let empty: &[CHAR] = b"\0\0";
+        let mb_empty = MultiBuffer::try_from(empty).unwrap();
+        assert_eq!(mb_empty.as_slice().len(), 2);
+    }
+
+    #[test]
+    fn multi_buffer_count() {
+        let data: &[CHAR] = b"a\0b\0c\0\0";
+        let mb = MultiBuffer::try_from(data).unwrap();
+        assert_eq!(mb.count(), 3);
+
+        let single: &[CHAR] = b"only\0\0";
+        let mb_single = MultiBuffer::try_from(single).unwrap();
+        assert_eq!(mb_single.count(), 1);
+
+        let empty: &[CHAR] = b"\0\0";
+        let mb_empty = MultiBuffer::try_from(empty).unwrap();
+        assert_eq!(mb_empty.count(), 0);
+    }
+
+    #[test]
+    fn multi_buffer_is_empty() {
+        let data: &[CHAR] = b"a\0b\0\0";
+        let mb = MultiBuffer::try_from(data).unwrap();
+        assert!(!mb.is_empty());
+
+        let empty: &[CHAR] = b"\0\0";
+        let mb_empty = MultiBuffer::try_from(empty).unwrap();
+        assert!(mb_empty.is_empty());
+    }
+
+    #[test]
+    fn null_terminated_symmetric_eq() {
+        let nt: NullTerminated<CHAR> = NullTerminated::try_from(b"hello\0".as_slice()).unwrap();
+
+        // Both directions work
+        assert_eq!(nt, "hello");
+        assert_eq!("hello", nt);
+
+        assert_ne!(nt, "world");
+        assert_ne!("world", nt);
+
+        // With String
+        assert_eq!(nt, "hello".to_string());
+        assert_eq!("hello".to_string(), nt);
+    }
+
+    #[test]
+    fn null_terminated_symmetric_eq_wide() {
+        let data: Vec<WCHAR> = vec!['h' as u16, 'i' as u16, 0];
+        let nt: NullTerminated<WCHAR> = NullTerminated::try_from(data).unwrap();
+
+        assert_eq!(nt, "hi");
+        assert_eq!("hi", nt);
+    }
+
+    #[test]
+    fn null_terminated_as_ref_str_trait() {
+        fn get_str<T: AsRef<str>>(s: &T) -> &str {
+            s.as_ref()
+        }
+
+        let data: &[CHAR] = b"hello, world\0";
+        let nt = NullTerminated::try_from(data).unwrap();
+        assert_eq!(get_str(&nt), "hello, world");
+    }
+
+    #[test]
+    fn multi_buffer_symmetric_eq() {
+        let rust_strings = vec!["hello", "world"];
+        let mb: MultiBuffer<CHAR> = rust_strings.clone().into();
+
+        // Both directions work, as well
+        assert_eq!(mb, rust_strings);
+        assert_eq!(rust_strings, mb);
+    }
+
+    #[test]
+    fn multi_buffer_symmetric_eq_wide() {
+        let rust_strings: Vec<String> = vec!["hello".to_string(), "world".to_string()];
+        let mb: MultiBuffer<WCHAR> = rust_strings.clone().into();
+
+        assert_eq!(rust_strings, mb);
+        assert_eq!(mb, rust_strings);
+    }
+
+    // =====================================================
+    // Additional NullTerminated tests for full coverage
+    // =====================================================
+
+    #[test]
+    fn null_terminated_zeroed() {
+        use std::num::NonZeroUsize;
+
+        let size = NonZeroUsize::new(256).unwrap();
+        let buf: NullTerminated<CHAR> = NullTerminated::zeroed(size);
+
+        // Should be owned (allocated)
+        assert!(buf.is_owned());
+
+        // Buffer length equals size (filled with nulls)
+        assert_eq!(buf.len_with_nul(), 256);
+
+        // Capacity should be at least what we requested
+        assert!(buf.capacity() >= 256);
+
+        // String length should be 0 (all nulls, so no characters before null)
+        assert_eq!(buf.len(), 0);
+
+        // is_empty should return true
+        assert!(buf.is_empty());
+    }
+
+    #[test]
+    fn null_terminated_zeroed_wide() {
+        use std::num::NonZeroUsize;
+
+        let size = NonZeroUsize::new(128).unwrap();
+        let buf: NullTerminated<WCHAR> = NullTerminated::zeroed(size);
+
+        assert!(buf.is_owned());
+        assert_eq!(buf.len_with_nul(), 128);
+        assert!(buf.capacity() >= 128);
+    }
+
+    #[test]
+    fn null_terminated_shrink_to_null() {
+        use std::num::NonZeroUsize;
+
+        let size = NonZeroUsize::new(100).unwrap();
+        let mut buf: NullTerminated<CHAR> = NullTerminated::zeroed(size);
+
+        // Simulate writing "hello" into the buffer (like a Windows API would)
+        let data = b"hello";
+        unsafe {
+            std::ptr::copy_nonoverlapping(data.as_ptr(), buf.as_mut_ptr(), data.len());
+        }
+
+        // Buffer still has length 100
+        assert_eq!(buf.len_with_nul(), 100);
+
+        // But string length should be 5 (characters before null)
+        assert_eq!(buf.len(), 5);
+
+        // Shrink to actual content
+        buf.shrink_to_null();
+
+        // Now buffer length should be 6 (5 chars + null terminator)
+        assert_eq!(buf.len_with_nul(), 6);
+        assert_eq!(buf.len(), 5);
+        assert_eq!(buf, "hello");
+    }
+
+    #[test]
+    fn null_terminated_shrink_to_null_wide() {
+        use std::num::NonZeroUsize;
+
+        let size = NonZeroUsize::new(50).unwrap();
+        let mut buf: NullTerminated<WCHAR> = NullTerminated::zeroed(size);
+
+        // Write "hi" as wide chars
+        let ptr = buf.as_mut_ptr();
+        unsafe {
+            *ptr = 'h' as u16;
+            *ptr.add(1) = 'i' as u16;
+            // Index 2 is already 0 (null) from zeroed
+        }
+
+        assert_eq!(buf.len_with_nul(), 50);
+        buf.shrink_to_null();
+        assert_eq!(buf.len_with_nul(), 3); // 'h', 'i', '\0'
+        assert_eq!(buf.len(), 2);
+    }
+
+    #[test]
+    fn null_terminated_as_ptr() {
+        let data: &[CHAR] = b"test\0";
+        let nt = NullTerminated::try_from(data).unwrap();
+
+        // as_ptr should return the same pointer as the slice
+        assert_eq!(nt.as_ptr(), data.as_ptr());
+
+        // Should work for owned data too
+        let owned: NullTerminated<CHAR> = "owned".to_string().into();
+        let ptr = owned.as_ptr();
+        assert!(!ptr.is_null());
+
+        // Verify content through pointer
+        unsafe {
+            assert_eq!(*ptr, b'o');
+            assert_eq!(*ptr.add(1), b'w');
+        }
+    }
+
+    #[test]
+    fn null_terminated_as_mut_ptr() {
+        // Borrowed data becomes owned when as_mut_ptr is called
+        let data: &[CHAR] = b"test\0";
+        let mut nt = NullTerminated::try_from(data).unwrap();
+        assert!(nt.is_borrowed());
+
+        let _ptr = nt.as_mut_ptr();
+        assert!(nt.is_owned()); // Now owned due to to_mut()
+
+        // Already owned data stays owned
+        let mut owned: NullTerminated<CHAR> = "hello".to_string().into();
+        assert!(owned.is_owned());
+        let _ptr = owned.as_mut_ptr();
+        assert!(owned.is_owned());
+    }
+
+    #[test]
+    fn null_terminated_len() {
+        // len() now returns string length (excluding null) - like str::len()
+        let nt: NullTerminated<CHAR> = NullTerminated::try_from(b"hello\0".as_slice()).unwrap();
+        assert_eq!(nt.len(), 5); // 5 chars (excluding null)
+
+        let empty: NullTerminated<CHAR> = NullTerminated::try_from(b"\0".as_slice()).unwrap();
+        assert_eq!(empty.len(), 0); // no chars
+
+        // WCHAR
+        let data: Vec<WCHAR> = vec!['h' as u16, 'i' as u16, 0];
+        let nt_wide: NullTerminated<WCHAR> = NullTerminated::try_from(data).unwrap();
+        assert_eq!(nt_wide.len(), 2); // 2 chars (excluding null)
+    }
+
+    #[test]
+    fn null_terminated_len_with_nul() {
+        // len_with_nul() returns buffer length (including null)
+        let nt: NullTerminated<CHAR> = NullTerminated::try_from(b"hello\0".as_slice()).unwrap();
+        assert_eq!(nt.len_with_nul(), 6); // 5 chars + null
+
+        let empty: NullTerminated<CHAR> = NullTerminated::try_from(b"\0".as_slice()).unwrap();
+        assert_eq!(empty.len_with_nul(), 1); // just null
+
+        // WCHAR
+        let data: Vec<WCHAR> = vec!['t' as u16, 'e' as u16, 's' as u16, 't' as u16, 0];
+        let nt_wide: NullTerminated<WCHAR> = NullTerminated::try_from(data).unwrap();
+        assert_eq!(nt_wide.len_with_nul(), 5); // 4 chars + null
+    }
+
+    #[test]
+    fn null_terminated_is_empty() {
+        let nt: NullTerminated<CHAR> = NullTerminated::try_from(b"hello\0".as_slice()).unwrap();
+        assert!(!nt.is_empty());
+
+        let empty: NullTerminated<CHAR> = NullTerminated::try_from(b"\0".as_slice()).unwrap();
+        assert!(empty.is_empty());
+    }
+
+    #[test]
+    fn null_terminated_capacity() {
+        use std::num::NonZeroUsize;
+
+        // Borrowed: capacity equals len_with_nul
+        let data: &[CHAR] = b"test\0";
+        let borrowed = NullTerminated::try_from(data).unwrap();
+        assert_eq!(borrowed.capacity(), borrowed.len_with_nul());
+        assert_eq!(borrowed.capacity(), 5);
+
+        // Owned with specific size
+        let size = NonZeroUsize::new(256).unwrap();
+        let owned: NullTerminated<CHAR> = NullTerminated::zeroed(size);
+        assert!(owned.capacity() >= 256);
+
+        // Owned from String (capacity may be exactly len_with_nul or more)
+        let from_string: NullTerminated<CHAR> = "hello".to_string().into();
+        assert!(from_string.capacity() >= from_string.len_with_nul());
+    }
+
+    #[test]
+    fn null_terminated_as_bytes() {
+        let data: &[CHAR] = b"hello\0";
+        let nt = NullTerminated::try_from(data).unwrap();
+
+        // as_bytes excludes null terminator (common case, like CStr::to_bytes)
+        assert_eq!(nt.as_bytes(), b"hello");
+        assert_eq!(nt.as_bytes().len(), 5);
+
+        // Empty string
+        let empty: NullTerminated<CHAR> = NullTerminated::try_from(b"\0".as_slice()).unwrap();
+        assert_eq!(empty.as_bytes(), b"");
+        assert_eq!(empty.as_bytes().len(), 0);
+    }
+
+    #[test]
+    fn null_terminated_as_bytes_with_nul() {
+        let data: &[CHAR] = b"hello\0";
+        let nt = NullTerminated::try_from(data).unwrap();
+
+        // as_bytes_with_nul includes null terminator (like CStr::to_bytes_with_nul)
+        assert_eq!(nt.as_bytes_with_nul(), b"hello\0");
+        assert_eq!(nt.as_bytes_with_nul().len(), 6);
+    }
+
+    #[test]
+    fn null_terminated_from_mut_ptr() {
+        // Create mutable data
+        let mut data: Vec<CHAR> = b"mutable\0".to_vec();
+        let ptr: *mut CHAR = data.as_mut_ptr();
+
+        // TryFrom<*mut T> copies the data
+        let nt = NullTerminated::try_from(ptr).unwrap();
+
+        // Should be owned (copied)
+        assert!(nt.is_owned());
+        assert_eq!(nt, "mutable");
+
+        // Modifying original data doesn't affect the NullTerminated
+        data[0] = b'X';
+        assert_eq!(nt, "mutable"); // Still "mutable", not "Xutable"
+    }
+
+    #[test]
+    fn null_terminated_from_mut_ptr_wide() {
+        let mut data: Vec<WCHAR> = vec!['w' as u16, 'i' as u16, 'd' as u16, 'e' as u16, 0];
+        let ptr: *mut WCHAR = data.as_mut_ptr();
+
+        let nt = NullTerminated::try_from(ptr).unwrap();
+        assert!(nt.is_owned());
+        assert_eq!(nt, "wide");
+
+        // Modify original
+        data[0] = 'X' as u16;
+        assert_eq!(nt, "wide"); // Unchanged
+    }
+
+    #[test]
+    fn null_terminated_from_mut_ptr_null() {
+        let ptr: *mut CHAR = std::ptr::null_mut();
+        let result = NullTerminated::try_from(ptr);
+        assert_eq!(result, Err(NullTerminatedError::NullOrEmptyInput));
+    }
+
+    #[test]
+    fn null_terminated_as_str() {
+        let data: &[CHAR] = b"hello, world\0";
+        let nt = NullTerminated::try_from(data).unwrap();
+
+        // as_str() is available for CHAR variant
+        assert_eq!(nt.as_str(), "hello, world");
+
+        // Empty
+        let empty: NullTerminated<CHAR> = NullTerminated::try_from(b"\0".as_slice()).unwrap();
+        assert_eq!(empty.as_str(), "");
+    }
+
+    // =====================================================
+    // Null-termination validation tests
+    // =====================================================
+
+    #[test]
+    fn multi_buffer_from_empty_string_slice_has_double_null() {
+        // Empty slice should produce valid double-null terminated buffer
+        let strings: &[&str] = &[];
+        let mb: MultiBuffer<CHAR> = strings.into();
+
+        // Must end with double-null
+        let slice = mb.as_slice();
+        assert!(
+            slice.len() >= 2,
+            "Empty multi-buffer must have at least 2 bytes"
+        );
+        assert_eq!(slice[slice.len() - 2], 0, "Second-to-last must be null");
+        assert_eq!(slice[slice.len() - 1], 0, "Last must be null");
+
+        // Should be empty (no strings)
+        assert!(mb.is_empty());
+        assert_eq!(mb.count(), 0);
+    }
+
+    #[test]
+    fn multi_buffer_from_empty_string_vec_has_double_null() {
+        // Empty Vec<String> should produce valid double-null terminated buffer
+        let strings: Vec<String> = vec![];
+        let mb: MultiBuffer<CHAR> = strings.into();
+
+        let slice = mb.as_slice();
+        assert!(
+            slice.len() >= 2,
+            "Empty multi-buffer must have at least 2 bytes"
+        );
+        assert_eq!(slice[slice.len() - 2], 0, "Second-to-last must be null");
+        assert_eq!(slice[slice.len() - 1], 0, "Last must be null");
+
+        assert!(mb.is_empty());
+        assert_eq!(mb.count(), 0);
+    }
+
+    #[test]
+    fn multi_buffer_from_single_string_has_double_null() {
+        let strings: &[&str] = &["hello"];
+        let mb: MultiBuffer<CHAR> = strings.into();
+
+        let slice = mb.as_slice();
+        // "hello\0\0" = 7 bytes
+        assert_eq!(slice.len(), 7);
+        assert_eq!(slice[5], 0, "Null after 'hello'");
+        assert_eq!(slice[6], 0, "Trailing null for double-null");
+
+        assert_eq!(mb.count(), 1);
+    }
+
+    #[test]
+    fn multi_buffer_from_multiple_strings_has_double_null() {
+        let strings: &[&str] = &["foo", "bar", "baz"];
+        let mb: MultiBuffer<CHAR> = strings.into();
+
+        let slice = mb.as_slice();
+        // "foo\0bar\0baz\0\0" = 13 bytes (3+1 + 3+1 + 3+1 + 1)
+        assert_eq!(slice.len(), 13);
+        assert_eq!(slice[11], 0, "Null after 'baz'");
+        assert_eq!(slice[12], 0, "Trailing null for double-null");
+
+        assert_eq!(mb.count(), 3);
+    }
+
+    #[test]
+    fn multi_buffer_from_string_vec_has_double_null() {
+        let strings: Vec<String> = vec!["one".to_string(), "two".to_string()];
+        let mb: MultiBuffer<CHAR> = strings.into();
+
+        let slice = mb.as_slice();
+        // "one\0two\0\0" = 9 bytes
+        assert_eq!(slice.len(), 9);
+        assert_eq!(slice[7], 0, "Null after 'two'");
+        assert_eq!(slice[8], 0, "Trailing null for double-null");
+    }
+
+    #[test]
+    fn multi_buffer_from_str_slice_vec_has_double_null() {
+        let strings: Vec<&str> = vec!["a", "b"];
+        let mb: MultiBuffer<CHAR> = strings.into();
+
+        let slice = mb.as_slice();
+        // "a\0b\0\0" = 5 bytes
+        assert_eq!(slice.len(), 5);
+        assert_eq!(slice[3], 0, "Null after 'b'");
+        assert_eq!(slice[4], 0, "Trailing null for double-null");
+    }
+
+    #[test]
+    fn multi_buffer_wide_from_strings_has_double_null() {
+        let strings: &[&str] = &["hi", "bye"];
+        let mb: MultiBuffer<WCHAR> = strings.into();
+
+        let slice = mb.as_slice();
+        // "hi\0bye\0\0" = 8 WCHARs (2+1 + 3+1 + 1)
+        assert_eq!(slice.len(), 8);
+        assert_eq!(slice[6], 0, "Null after 'bye'");
+        assert_eq!(slice[7], 0, "Trailing null for double-null");
+    }
+
+    #[test]
+    fn null_terminated_from_slice_requires_null() {
+        // Missing null terminator should fail
+        let no_null: &[CHAR] = b"missing";
+        let result = NullTerminated::try_from(no_null);
+        assert_eq!(result, Err(NullTerminatedError::NoNullTerminator));
+    }
+
+    #[test]
+    fn null_terminated_from_vec_requires_null() {
+        let no_null: Vec<CHAR> = b"missing".to_vec();
+        let result = NullTerminated::try_from(no_null);
+        assert_eq!(result, Err(NullTerminatedError::NoNullTerminator));
+    }
+
+    #[test]
+    fn null_terminated_from_string_always_has_null() {
+        // From<String> should always add null terminator
+        let nt: NullTerminated<CHAR> = "test".to_string().into();
+
+        let slice = nt.as_bytes_with_nul();
+        assert_eq!(slice.len(), 5);
+        assert_eq!(slice[4], 0, "Must end with null");
+    }
+
+    #[test]
+    fn null_terminated_from_empty_string_has_null() {
+        let nt: NullTerminated<CHAR> = String::new().into();
+
+        let slice = nt.as_bytes_with_nul();
+        assert_eq!(slice.len(), 1);
+        assert_eq!(slice[0], 0, "Empty string must still have null");
+        assert!(nt.is_empty());
+    }
+
+    #[test]
+    fn multi_buffer_capacity() {
+        // Borrowed: capacity equals slice length
+        let data: &[CHAR] = b"a\0b\0\0";
+        let borrowed = MultiBuffer::try_from(data).unwrap();
+        assert_eq!(borrowed.capacity(), 5);
+
+        // Owned from strings
+        let strings: &[&str] = &["hello", "world"];
+        let owned: MultiBuffer<CHAR> = strings.into();
+        // capacity should be at least the data length
+        assert!(owned.capacity() >= owned.as_slice().len());
+    }
+
+    #[test]
+    fn multi_buffer_capacity_wide() {
+        let strings: &[&str] = &["test"];
+        let mb: MultiBuffer<WCHAR> = strings.into();
+
+        // "test\0\0" = 6 WCHARs
+        assert!(mb.capacity() >= 6);
+    }
+
+    #[test]
+    fn multi_buffer_eq_trait() {
+        // Test that Eq is properly implemented (can be used in HashSet, etc.)
+        let data: &[CHAR] = b"a\0b\0\0";
+        let mb1 = MultiBuffer::try_from(data).unwrap();
+        let mb2 = MultiBuffer::try_from(data).unwrap();
+
+        // Reflexive
+        assert_eq!(mb1, mb1);
+        // Symmetric
+        assert_eq!(mb1, mb2);
+        assert_eq!(mb2, mb1);
+    }
+
+    #[test]
+    fn null_terminated_with_embedded_null_stops_at_first() {
+        // Data with embedded null: "hel\0lo\0"
+        // The string should stop at the first null
+        let data: &[CHAR] = b"hel\0lo\0";
+        let nt = NullTerminated::try_from(data).unwrap();
+
+        // len() counts up to first null
+        assert_eq!(nt.len(), 3);
+        assert_eq!(nt.as_str(), "hel");
+
+        // But len_with_nul returns the full buffer length
+        assert_eq!(nt.len_with_nul(), 7);
+    }
+
+    #[test]
+    fn multi_buffer_with_empty_string_entry() {
+        // An empty string in the middle would look like consecutive nulls
+        // which terminates the multi-buffer
+        // This tests that "a\0\0b\0\0" stops after "a"
+        let data: &[CHAR] = b"a\0\0b\0\0";
+        let mb = MultiBuffer::try_from(data).unwrap();
+
+        // Should only find "a" - the \0\0 after it terminates
+        let strings: Vec<_> = mb.iter().collect();
+        assert_eq!(strings.len(), 1);
+        assert_eq!(strings[0], "a");
+    }
+
+    #[test]
+    fn null_terminated_hash() {
+        use std::collections::HashSet;
+
+        let nt1: NullTerminated<CHAR> = NullTerminated::try_from(b"hello\0".as_slice()).unwrap();
+        let nt2: NullTerminated<CHAR> = NullTerminated::try_from(b"hello\0".as_slice()).unwrap();
+        let nt3: NullTerminated<CHAR> = NullTerminated::try_from(b"world\0".as_slice()).unwrap();
+
+        let mut set = HashSet::new();
+        set.insert(nt1.clone());
+
+        // Same content should match
+        assert!(set.contains(&nt2));
+        // Different content should not match
+        assert!(!set.contains(&nt3));
+    }
+
+    #[test]
+    fn null_terminated_ord() {
+        let a: NullTerminated<CHAR> = NullTerminated::try_from(b"apple\0".as_slice()).unwrap();
+        let b: NullTerminated<CHAR> = NullTerminated::try_from(b"banana\0".as_slice()).unwrap();
+        let a2: NullTerminated<CHAR> = NullTerminated::try_from(b"apple\0".as_slice()).unwrap();
+
+        assert!(a < b);
+        assert!(b > a);
+        assert!(a == a2);
+        assert!(a <= a2);
+        assert!(a >= a2);
+
+        // Can be sorted
+        let mut vec = vec![b.clone(), a.clone()];
+        vec.sort();
+        assert_eq!(vec[0], a);
+        assert_eq!(vec[1], b);
+    }
+
+    #[test]
+    fn multi_buffer_hash() {
+        use std::collections::HashSet;
+
+        let data1: &[CHAR] = b"a\0b\0\0";
+        let data2: &[CHAR] = b"a\0b\0\0";
+        let data3: &[CHAR] = b"x\0y\0\0";
+
+        let mb1 = MultiBuffer::try_from(data1).unwrap();
+        let mb2 = MultiBuffer::try_from(data2).unwrap();
+        let mb3 = MultiBuffer::try_from(data3).unwrap();
+
+        let mut set = HashSet::new();
+        set.insert(mb1.clone());
+
+        assert!(set.contains(&mb2));
+        assert!(!set.contains(&mb3));
+    }
+
+    #[test]
+    fn multi_buffer_ord() {
+        let data_a: &[CHAR] = b"aaa\0\0";
+        let data_b: &[CHAR] = b"bbb\0\0";
+
+        let mb_a = MultiBuffer::try_from(data_a).unwrap();
+        let mb_b = MultiBuffer::try_from(data_b).unwrap();
+
+        assert!(mb_a < mb_b);
+        assert!(mb_b > mb_a);
+    }
+
+    #[test]
+    fn multi_buffer_iter_size_hint() {
+        // Empty buffer
+        let empty: &[CHAR] = b"\0\0";
+        let mb_empty = MultiBuffer::try_from(empty).unwrap();
+        let iter = mb_empty.iter();
+        assert_eq!(iter.size_hint(), (0, Some(0)));
+
+        // Single string "abc\0\0" (5 bytes: 3 chars + 2 nulls)
+        let single: &[CHAR] = b"abc\0\0";
+        let mb_single = MultiBuffer::try_from(single).unwrap();
+        let iter = mb_single.iter();
+        let (lower, upper) = iter.size_hint();
+        assert!(lower >= 1);
+        assert!(upper.unwrap() >= 1);
+
+        // Multiple strings "a\0b\0c\0\0" (7 bytes)
+        let multi: &[CHAR] = b"a\0b\0c\0\0";
+        let mb_multi = MultiBuffer::try_from(multi).unwrap();
+        let iter = mb_multi.iter();
+        let (lower, upper) = iter.size_hint();
+        assert!(lower >= 1);
+        // Upper bound should be at least 3 (the actual count)
+        assert!(upper.unwrap() >= 3);
+    }
+
+    #[test]
+    fn multi_buffer_iter_fused() {
+        let data: &[CHAR] = b"a\0\0";
+        let mb = MultiBuffer::try_from(data).unwrap();
+        let mut iter = mb.iter();
+
+        // First call returns the string
+        assert!(iter.next().is_some());
+        // Subsequent calls return None
+        assert!(iter.next().is_none());
+        assert!(iter.next().is_none());
+        assert!(iter.next().is_none());
+    }
+
+    // Compile-time assertions for Send + Sync
+    const _: () = {
+        const fn assert_send<T: Send>() {}
+        const fn assert_sync<T: Sync>() {}
+
+        // NullTerminated is Send + Sync when T is Send + Sync
+        assert_send::<NullTerminated<'static, CHAR>>();
+        assert_sync::<NullTerminated<'static, CHAR>>();
+        assert_send::<NullTerminated<'static, WCHAR>>();
+        assert_sync::<NullTerminated<'static, WCHAR>>();
+
+        // MultiBuffer is Send + Sync when T is Send + Sync
+        assert_send::<MultiBuffer<'static, CHAR>>();
+        assert_sync::<MultiBuffer<'static, CHAR>>();
+        assert_send::<MultiBuffer<'static, WCHAR>>();
+        assert_sync::<MultiBuffer<'static, WCHAR>>();
+    };
+}

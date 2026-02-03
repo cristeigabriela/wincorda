@@ -1,0 +1,23 @@
+[package]
+name = "wincorda"
+version = "0.1.0"
+authors = ["Gabriela Cristei <cristei.g772@gmail.com>"]
+description = "A library to work with all types of Windows strings, in all scenarios."
+edition = "2024"
+
+license = "Unlicense"
+readme = "README.md"
+
+keywords = ["windows", "string", "strings", "ffi"]
+categories = ["development-tools::ffi", "os"]
+
+[dependencies]
+thiserror = "2.0.18"
+winapi = { version = "0.3.9", features = [
+    "memoryapi",
+    "winnt",
+    "minwindef",
+    "basetsd",
+    "libloaderapi",
+    "processenv",
+] }
