@@ -18,7 +18,7 @@ use winapi::um::winnt::{
 
 // Re-export main types at crate root for convenience
 pub use error::ComputeLengthError;
-pub use many::{MultiBuffer, MultiBufferIter};
+pub use many::{MultiBuffer, MultiBufferIntoIter, MultiBufferIter};
 pub use single::NullTerminated;
 
 /// Windows CHAR type (8-bit).
@@ -39,7 +39,12 @@ pub(crate) const MAX_SCAN_BYTES: usize = 16 * 1024 * 1024;
 ///
 /// This helps us implement further traits on the basis that we know
 /// a type to be stringable, and thus capable of producing a string.
-pub trait Stringable {
+///
+/// The supertraits include all bounds commonly needed for string operations:
+/// - `Clone + Copy`: Value semantics for character types
+/// - `PartialEq + Default`: Null terminator detection
+/// - `Into<u32>`: Unicode conversion for `String` output
+pub trait Stringable: Clone + Copy + PartialEq + Default + Into<u32> {
     fn from_char(c: char) -> Self;
 }
 
@@ -143,7 +148,7 @@ pub trait ComputableLength {
 }
 
 /// Compute the length of a Windows const `CHAR*` or `WCHAR*`.
-impl<T: Stringable + PartialEq> ComputableLength for *const T {
+impl<T: Stringable> ComputableLength for *const T {
     type Underlying = T;
 
     #[inline]
@@ -173,7 +178,7 @@ impl<T: Stringable + PartialEq> ComputableLength for *const T {
 }
 
 /// Compute the length of a Windows mut `CHAR*` or `WCHAR*`.
-impl<T: Stringable + PartialEq> ComputableLength for *mut T {
+impl<T: Stringable> ComputableLength for *mut T {
     type Underlying = T;
 
     #[inline]

@@ -5,6 +5,8 @@ use std::cmp::Ordering;
 use std::fmt;
 use std::hash::{Hash, Hasher};
 
+use std::mem::size_of;
+
 use crate::error::MultiBufferError;
 use crate::single::NullTerminated;
 use crate::{Stringable, safe_readable_bytes};
@@ -18,9 +20,9 @@ use crate::{Stringable, safe_readable_bytes};
 ///
 /// Uses copy-on-write semantics to avoid allocation when borrowing from existing data.
 #[derive(Debug, Clone)]
-pub struct MultiBuffer<'a, T: Stringable + Clone>(Cow<'a, [T]>);
+pub struct MultiBuffer<'a, T: Stringable>(Cow<'a, [T]>);
 
-impl<T: Stringable + Clone> MultiBuffer<'_, T> {
+impl<T: Stringable> MultiBuffer<'_, T> {
     /// Returns `true` if the data is borrowed (zero-allocation).
     #[inline]
     #[must_use]
@@ -68,11 +70,18 @@ impl<T: Stringable + Clone> MultiBuffer<'_, T> {
     }
 }
 
-impl<T: Stringable + Clone + PartialEq + Default> MultiBuffer<'_, T> {
+impl<T: Stringable> MultiBuffer<'_, T> {
     /// Returns an iterator over the contained null-terminated strings.
     #[must_use]
     pub fn iter(&self) -> MultiBufferIter<'_, T> {
         MultiBufferIter { remaining: &self.0 }
+    }
+
+    /// Returns an iterator that yields each string as a [`String`].
+    ///
+    /// This is a convenience method equivalent to `.iter().map(String::from)`.
+    pub fn strings(&self) -> impl Iterator<Item = String> + '_ {
+        self.iter().map(String::from)
     }
 
     /// Collects all strings into a Vec.
@@ -96,9 +105,7 @@ impl<T: Stringable + Clone + PartialEq + Default> MultiBuffer<'_, T> {
 }
 
 /// Display the contained strings separated by `, `.
-impl<T: Stringable + Clone + Copy + Into<u32> + Default + PartialEq> fmt::Display
-    for MultiBuffer<'_, T>
-{
+impl<T: Stringable> fmt::Display for MultiBuffer<'_, T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut first = true;
         for nt in self.iter() {
@@ -112,7 +119,7 @@ impl<T: Stringable + Clone + Copy + Into<u32> + Default + PartialEq> fmt::Displa
     }
 }
 
-impl<'a, T: Stringable + Clone + PartialEq + Default> IntoIterator for &'a MultiBuffer<'a, T> {
+impl<'a, T: Stringable> IntoIterator for &'a MultiBuffer<'a, T> {
     type Item = NullTerminated<'a, T>;
     type IntoIter = MultiBufferIter<'a, T>;
 
@@ -121,12 +128,64 @@ impl<'a, T: Stringable + Clone + PartialEq + Default> IntoIterator for &'a Multi
     }
 }
 
+/// Consuming iterator for owned [`MultiBuffer`].
+impl<T: Stringable> IntoIterator for MultiBuffer<'_, T> {
+    type Item = String;
+    type IntoIter = MultiBufferIntoIter<T>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        MultiBufferIntoIter {
+            data: self.0.into_owned(),
+            pos: 0,
+        }
+    }
+}
+
+/// Owning iterator over strings in a [`MultiBuffer`].
+pub struct MultiBufferIntoIter<T> {
+    data: Vec<T>,
+    pos: usize,
+}
+
+impl<T: Stringable> Iterator for MultiBufferIntoIter<T> {
+    type Item = String;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.pos >= self.data.len() {
+            return None;
+        }
+
+        // Find the next null terminator
+        let start = self.pos;
+        let len = self.data[start..].iter().position(|x| *x == T::default())?;
+
+        // Empty string (null at start) means end of multi-buffer
+        if len == 0 {
+            self.pos = self.data.len();
+            return None;
+        }
+
+        // Move past this string and its null terminator
+        self.pos = start + len + 1;
+
+        // Convert to String
+        Some(
+            self.data[start..start + len]
+                .iter()
+                .filter_map(|&c| char::from_u32(c.into()))
+                .collect(),
+        )
+    }
+}
+
+impl<T: Stringable> std::iter::FusedIterator for MultiBufferIntoIter<T> {}
+
 /// Iterator over strings in a [`MultiBuffer`].
 pub struct MultiBufferIter<'a, T> {
     remaining: &'a [T],
 }
 
-impl<'a, T: Stringable + Clone + PartialEq + Default> Iterator for MultiBufferIter<'a, T> {
+impl<'a, T: Stringable> Iterator for MultiBufferIter<'a, T> {
     type Item = NullTerminated<'a, T>;
 
     fn next(&mut self) -> Option<Self::Item> {
@@ -165,10 +224,7 @@ impl<'a, T: Stringable + Clone + PartialEq + Default> Iterator for MultiBufferIt
     }
 }
 
-impl<T: Stringable + Clone + PartialEq + Default> std::iter::FusedIterator
-    for MultiBufferIter<'_, T>
-{
-}
+impl<T: Stringable> std::iter::FusedIterator for MultiBufferIter<'_, T> {}
 
 /// Find the length of a multi-buffer by locating the double-null terminator.
 fn find_multi_buffer_length<T: PartialEq + Default>(slice: &[T]) -> Option<usize> {
@@ -181,7 +237,7 @@ fn find_multi_buffer_length<T: PartialEq + Default>(slice: &[T]) -> Option<usize
 /// Create a [`MultiBuffer`] from a pointer to multi-buffer data.
 ///
 /// This borrows from the pointer and does not allocate.
-impl<T: Stringable + Clone + PartialEq + Default> TryFrom<*const T> for MultiBuffer<'_, T> {
+impl<T: Stringable> TryFrom<*const T> for MultiBuffer<'_, T> {
     type Error = MultiBufferError;
 
     /// # Safety
@@ -199,13 +255,15 @@ impl<T: Stringable + Clone + PartialEq + Default> TryFrom<*const T> for MultiBuf
         let readable_bytes =
             safe_readable_bytes(value.cast::<u8>()).ok_or(MultiBufferError::UnreadableMemory)?;
 
-        // Check if there actually is any memory to be read.
-        if readable_bytes == 0 {
+        // Convert bytes to element count
+        let max_elements = readable_bytes / size_of::<T>();
+
+        if max_elements == 0 {
             return Err(MultiBufferError::UnreadableMemory);
         }
 
         // Create null terminator seeking slice from safe readable length.
-        let slice = unsafe { std::slice::from_raw_parts(value, readable_bytes) };
+        let slice = unsafe { std::slice::from_raw_parts(value, max_elements) };
 
         // Find double null terminator.
         let length =
@@ -217,8 +275,8 @@ impl<T: Stringable + Clone + PartialEq + Default> TryFrom<*const T> for MultiBuf
     }
 }
 
-/// Create from a borrowed slice (validates double-null termination).
-impl<'a, T: Stringable + Clone + PartialEq + Default> TryFrom<&'a [T]> for MultiBuffer<'a, T> {
+/// Create [`MultiBuffer`] from a borrowed slice (validates double-null termination).
+impl<'a, T: Stringable> TryFrom<&'a [T]> for MultiBuffer<'a, T> {
     type Error = MultiBufferError;
 
     fn try_from(value: &'a [T]) -> Result<Self, Self::Error> {
@@ -229,8 +287,8 @@ impl<'a, T: Stringable + Clone + PartialEq + Default> TryFrom<&'a [T]> for Multi
     }
 }
 
-/// Create from an owned Vec (validates double-null termination).
-impl<T: Stringable + Clone + PartialEq + Default> TryFrom<Vec<T>> for MultiBuffer<'static, T> {
+/// Create [`MultiBuffer`] from an owned Vec (validates double-null termination).
+impl<T: Stringable> TryFrom<Vec<T>> for MultiBuffer<'static, T> {
     type Error = MultiBufferError;
 
     fn try_from(value: Vec<T>) -> Result<Self, Self::Error> {
@@ -242,13 +300,18 @@ impl<T: Stringable + Clone + PartialEq + Default> TryFrom<Vec<T>> for MultiBuffe
 }
 
 /// Convert a slice of strings into an owned [`MultiBuffer`].
-impl<T: Stringable + Clone + Default> From<&[String]> for MultiBuffer<'static, T> {
+///
+/// Empty strings are skipped since the double-null terminated format
+/// cannot represent them (an empty string would create an accidental terminator).
+impl<T: Stringable> From<&[String]> for MultiBuffer<'static, T> {
     fn from(strings: &[String]) -> Self {
         let mut data: Vec<T> = Vec::new();
 
         for s in strings {
+            if s.is_empty() {
+                continue;
+            }
             data.extend(s.chars().map(T::from_char));
-            // By design, each entry is delimited by a null terminator.
             data.push(T::default());
         }
 
@@ -264,20 +327,25 @@ impl<T: Stringable + Clone + Default> From<&[String]> for MultiBuffer<'static, T
 }
 
 /// Convert a Vec of strings into an owned [`MultiBuffer`].
-impl<T: Stringable + Clone + Default> From<Vec<String>> for MultiBuffer<'static, T> {
+impl<T: Stringable> From<Vec<String>> for MultiBuffer<'static, T> {
     fn from(strings: Vec<String>) -> Self {
         MultiBuffer::from(strings.as_slice())
     }
 }
 
 /// Convert a slice of string slices into an owned [`MultiBuffer`].
-impl<T: Stringable + Clone + Default> From<&[&str]> for MultiBuffer<'static, T> {
+///
+/// Empty strings are skipped since the double-null terminated format
+/// cannot represent them (an empty string would create an accidental terminator).
+impl<T: Stringable> From<&[&str]> for MultiBuffer<'static, T> {
     fn from(strings: &[&str]) -> Self {
         let mut data: Vec<T> = Vec::new();
 
         for s in strings {
+            if s.is_empty() {
+                continue;
+            }
             data.extend(s.chars().map(T::from_char));
-            // By design, each entry is delimited by a null terminator.
             data.push(T::default());
         }
 
@@ -293,14 +361,14 @@ impl<T: Stringable + Clone + Default> From<&[&str]> for MultiBuffer<'static, T> 
 }
 
 /// Convert a Vec of string slices into an owned [`MultiBuffer`].
-impl<T: Stringable + Clone + Default> From<Vec<&str>> for MultiBuffer<'static, T> {
+impl<T: Stringable> From<Vec<&str>> for MultiBuffer<'static, T> {
     fn from(strings: Vec<&str>) -> Self {
         MultiBuffer::from(strings.as_slice())
     }
 }
 
 /// Implement comparison between [`MultiBuffer`] and `&[&str]`.
-impl<T: Stringable + Clone + PartialEq + Default> PartialEq<&[&str]> for MultiBuffer<'_, T> {
+impl<T: Stringable> PartialEq<&[&str]> for MultiBuffer<'_, T> {
     fn eq(&self, other: &&[&str]) -> bool {
         let mut iter = self.iter();
         for s in *other {
@@ -314,14 +382,14 @@ impl<T: Stringable + Clone + PartialEq + Default> PartialEq<&[&str]> for MultiBu
 }
 
 /// Implement comparison between [`MultiBuffer`] and `Vec<&str>`.
-impl<T: Stringable + Clone + PartialEq + Default> PartialEq<Vec<&str>> for MultiBuffer<'_, T> {
+impl<T: Stringable> PartialEq<Vec<&str>> for MultiBuffer<'_, T> {
     fn eq(&self, other: &Vec<&str>) -> bool {
         self == &other.as_slice()
     }
 }
 
 /// Implement comparison between [`MultiBuffer`] and `&[String]`.
-impl<T: Stringable + Clone + PartialEq + Default> PartialEq<&[String]> for MultiBuffer<'_, T> {
+impl<T: Stringable> PartialEq<&[String]> for MultiBuffer<'_, T> {
     fn eq(&self, other: &&[String]) -> bool {
         let mut iter = self.iter();
         for s in *other {
@@ -335,69 +403,65 @@ impl<T: Stringable + Clone + PartialEq + Default> PartialEq<&[String]> for Multi
 }
 
 /// Implement comparison between [`MultiBuffer`] and `Vec<String>`.
-impl<T: Stringable + Clone + PartialEq + Default> PartialEq<Vec<String>> for MultiBuffer<'_, T> {
+impl<T: Stringable> PartialEq<Vec<String>> for MultiBuffer<'_, T> {
     fn eq(&self, other: &Vec<String>) -> bool {
         self == &other.as_slice()
     }
 }
 
 /// Symmetric comparison: `&[&str]` == [`MultiBuffer`].
-impl<'a, T: Stringable + Clone + PartialEq + Default> PartialEq<MultiBuffer<'a, T>> for &[&str] {
+impl<'a, T: Stringable> PartialEq<MultiBuffer<'a, T>> for &[&str] {
     fn eq(&self, other: &MultiBuffer<'a, T>) -> bool {
         other == self
     }
 }
 
 /// Symmetric comparison: `Vec<&str>` == [`MultiBuffer`].
-impl<'a, T: Stringable + Clone + PartialEq + Default> PartialEq<MultiBuffer<'a, T>> for Vec<&str> {
+impl<'a, T: Stringable> PartialEq<MultiBuffer<'a, T>> for Vec<&str> {
     fn eq(&self, other: &MultiBuffer<'a, T>) -> bool {
         other == self
     }
 }
 
 /// Symmetric comparison: `&[String]` == [`MultiBuffer`].
-impl<'a, T: Stringable + Clone + PartialEq + Default> PartialEq<MultiBuffer<'a, T>>
-    for &[String]
-{
+impl<'a, T: Stringable> PartialEq<MultiBuffer<'a, T>> for &[String] {
     fn eq(&self, other: &MultiBuffer<'a, T>) -> bool {
         other == self
     }
 }
 
 /// Symmetric comparison: `Vec<String>` == [`MultiBuffer`].
-impl<'a, T: Stringable + Clone + PartialEq + Default> PartialEq<MultiBuffer<'a, T>>
-    for Vec<String>
-{
+impl<'a, T: Stringable> PartialEq<MultiBuffer<'a, T>> for Vec<String> {
     fn eq(&self, other: &MultiBuffer<'a, T>) -> bool {
         other == self
     }
 }
 
 /// Implement comparison between [`MultiBuffer`] structures.
-impl<T: Stringable + Clone + PartialEq> PartialEq for MultiBuffer<'_, T> {
+impl<T: Stringable> PartialEq for MultiBuffer<'_, T> {
     fn eq(&self, other: &Self) -> bool {
         self.0.as_ref() == other.0.as_ref()
     }
 }
 
-impl<T: Stringable + Clone + PartialEq + Eq> Eq for MultiBuffer<'_, T> {}
+impl<T: Stringable + Eq> Eq for MultiBuffer<'_, T> {}
 
 /// Hash the underlying buffer contents.
-impl<T: Stringable + Clone + Hash> Hash for MultiBuffer<'_, T> {
+impl<T: Stringable + Hash> Hash for MultiBuffer<'_, T> {
     fn hash<H: Hasher>(&self, state: &mut H) {
         self.0.as_ref().hash(state);
     }
 }
 
 /// Lexicographic ordering of the underlying buffer.
-impl<T: Stringable + Clone + PartialOrd> PartialOrd for MultiBuffer<'_, T> {
+impl<T: Stringable + PartialOrd> PartialOrd for MultiBuffer<'_, T> {
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
         self.0.as_ref().partial_cmp(other.0.as_ref())
     }
 }
 
 /// Lexicographic ordering of the underlying buffer.
-impl<T: Stringable + Clone + Ord> Ord for MultiBuffer<'_, T> {
+impl<T: Stringable + Ord> Ord for MultiBuffer<'_, T> {
     fn cmp(&self, other: &Self) -> Ordering {
         self.0.as_ref().cmp(other.0.as_ref())
     }

@@ -18,9 +18,9 @@ use crate::{CHAR, ComputableLength, Stringable};
 /// Uses copy-on-write semantics to avoid allocation when borrowing from existing data.
 #[repr(transparent)]
 #[derive(Debug, Clone)]
-pub struct NullTerminated<'a, T: Stringable + Clone>(pub(crate) Cow<'a, [T]>);
+pub struct NullTerminated<'a, T: Stringable>(pub(crate) Cow<'a, [T]>);
 
-impl<T: Stringable + Clone> NullTerminated<'_, T> {
+impl<T: Stringable> NullTerminated<'_, T> {
     /// Returns `true` if the data is borrowed (zero-allocation).
     #[inline]
     #[must_use]
@@ -50,10 +50,7 @@ impl<T: Stringable + Clone> NullTerminated<'_, T> {
     /// - [`len_with_nul`](Self::len_with_nul) - buffer length including the null terminator
     /// - [`capacity`](Self::capacity) - allocated capacity (owned buffers only)
     #[must_use]
-    pub fn len(&self) -> usize
-    where
-        T: Default + PartialEq,
-    {
+    pub fn len(&self) -> usize {
         self.0.iter().take_while(|&x| *x != T::default()).count()
     }
 
@@ -88,10 +85,7 @@ impl<T: Stringable + Clone> NullTerminated<'_, T> {
 
     /// Returns `true` if there are no characters (excluding the null terminator).
     #[must_use]
-    pub fn is_empty(&self) -> bool
-    where
-        T: Default + PartialEq,
-    {
+    pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
 
@@ -132,10 +126,7 @@ impl<T: Stringable + Clone> NullTerminated<'_, T> {
     /// This is the common case - use [`as_bytes_with_nul`](Self::as_bytes_with_nul) if you
     /// need the null terminator included.
     #[must_use]
-    pub fn as_bytes(&self) -> &[T]
-    where
-        T: PartialEq + Default,
-    {
+    pub fn as_bytes(&self) -> &[T] {
         &self.0[0..self.len()]
     }
 
@@ -154,10 +145,7 @@ impl<T: Stringable + Clone> NullTerminated<'_, T> {
     ///
     /// If the buffer is currently borrowed, this will clone the data to make it owned.
     /// If no null terminator is found, the buffer is left unchanged.
-    pub fn shrink_to_null(&mut self)
-    where
-        T: PartialEq + Default,
-    {
+    pub fn shrink_to_null(&mut self) {
         let pos = self.len();
         self.0.to_mut().truncate(pos + 1);
     }
@@ -171,7 +159,7 @@ impl NullTerminated<'_, CHAR> {
     }
 }
 
-impl<T: Stringable + Clone + Default> NullTerminated<'static, T> {
+impl<T: Stringable> NullTerminated<'static, T> {
     /// Creates a new owned buffer filled with null values (zeroes).
     ///
     /// The size must be at least 1 (enforced by [`NonZeroUsize`]) to hold the null terminator.
@@ -198,113 +186,93 @@ impl<T: Stringable + Clone + Default> NullTerminated<'static, T> {
 }
 
 /// Implement comparison between [`NullTerminated`] and `&[T]`.
-impl<T: Stringable + Clone + PartialEq> PartialEq<&[T]> for NullTerminated<'_, T> {
+impl<T: Stringable> PartialEq<&[T]> for NullTerminated<'_, T> {
     fn eq(&self, other: &&[T]) -> bool {
         self.0.as_ref() == *other
     }
 }
 
 /// Implement comparison between [`NullTerminated`] and `&[T; N]`.
-impl<T: Stringable + Clone + PartialEq, const N: usize> PartialEq<&[T; N]>
-    for NullTerminated<'_, T>
-{
+impl<T: Stringable, const N: usize> PartialEq<&[T; N]> for NullTerminated<'_, T> {
     fn eq(&self, other: &&[T; N]) -> bool {
         self.0.as_ref() == *other
     }
 }
 
 /// Implement comparision between [`NullTerminated`] and [`&str`](str)
-impl<T: Stringable + Clone + PartialEq + Default> PartialEq<&str> for NullTerminated<'_, T> {
+impl<T: Stringable> PartialEq<&str> for NullTerminated<'_, T> {
     fn eq(&self, other: &&str) -> bool {
-        if self.0.len() == 1 && other.is_empty() {
+        let self_bytes = self.as_bytes();
+
+        if self_bytes.is_empty() && other.is_empty() {
             return true;
         }
 
-        if self.0.len() - 1 != other.len() {
-            return false;
+        let mut other_chars = other.chars();
+        for &c in self_bytes {
+            match other_chars.next() {
+                Some(ch) if T::from_char(ch) == c => continue,
+                _ => return false,
+            }
         }
 
-        let bytes = other.as_bytes();
-        self.0
-            .as_ref()
-            .iter()
-            .take_while(|&x| *x != T::default())
-            .enumerate()
-            .all(|(idx, s)| T::from_char(bytes[idx] as char) == *s)
+        other_chars.next().is_none()
     }
 }
 
 /// Implement comparision between [`NullTerminated`] and [`String`].
-impl<T: Stringable + Clone + PartialEq + Default> PartialEq<String> for NullTerminated<'_, T> {
+impl<T: Stringable> PartialEq<String> for NullTerminated<'_, T> {
     fn eq(&self, other: &String) -> bool {
-        if self.0.len() == 1 && other.is_empty() {
-            return true;
-        }
-
-        if self.0.len() - 1 != other.len() {
-            return false;
-        }
-
-        let mut chars = other.chars();
-        self.0
-            .as_ref()
-            .iter()
-            .take_while(|&x| *x != T::default())
-            .all(|s| {
-                // Safety: length check above guarantees chars has enough elements
-                T::from_char(unsafe { chars.next().unwrap_unchecked() }) == *s
-            })
+        self == &other.as_str()
     }
 }
 
 /// Implement comparison between [`NullTerminated`] structures.
-impl<T: Stringable + Clone + PartialEq> PartialEq for NullTerminated<'_, T> {
+impl<T: Stringable> PartialEq for NullTerminated<'_, T> {
     fn eq(&self, other: &Self) -> bool {
-        self.0.as_ref() == other.0.as_ref()
+        self.as_bytes() == other.as_bytes()
     }
 }
 
-impl<T: Stringable + Clone + Eq> Eq for NullTerminated<'_, T> {}
+impl<T: Stringable + Eq> Eq for NullTerminated<'_, T> {}
 
-/// Hash the underlying buffer contents.
-impl<T: Stringable + Clone + Hash> Hash for NullTerminated<'_, T> {
+/// Hash the string content (excluding trailing nulls).
+impl<T: Stringable + Hash> Hash for NullTerminated<'_, T> {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        self.0.as_ref().hash(state);
+        self.as_bytes().hash(state);
     }
 }
 
-/// Lexicographic ordering of the underlying buffer.
-impl<T: Stringable + Clone + PartialOrd> PartialOrd for NullTerminated<'_, T> {
+/// Lexicographic ordering of string content (excluding trailing nulls).
+impl<T: Stringable + PartialOrd> PartialOrd for NullTerminated<'_, T> {
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        self.0.as_ref().partial_cmp(other.0.as_ref())
+        self.as_bytes().partial_cmp(other.as_bytes())
     }
 }
 
-/// Lexicographic ordering of the underlying buffer.
-impl<T: Stringable + Clone + Ord> Ord for NullTerminated<'_, T> {
+/// Lexicographic ordering of string content (excluding trailing nulls).
+impl<T: Stringable + Ord> Ord for NullTerminated<'_, T> {
     fn cmp(&self, other: &Self) -> Ordering {
-        self.0.as_ref().cmp(other.0.as_ref())
+        self.as_bytes().cmp(other.as_bytes())
     }
 }
 
 /// Symmetric comparison: `&str` == [`NullTerminated`].
-impl<'a, T: Stringable + Clone + PartialEq + Default> PartialEq<NullTerminated<'a, T>> for &str {
+impl<'a, T: Stringable> PartialEq<NullTerminated<'a, T>> for &str {
     fn eq(&self, other: &NullTerminated<'a, T>) -> bool {
         other == self
     }
 }
 
 /// Symmetric comparison: [`String`] == [`NullTerminated`].
-impl<'a, T: Stringable + Clone + PartialEq + Default> PartialEq<NullTerminated<'a, T>> for String {
+impl<'a, T: Stringable> PartialEq<NullTerminated<'a, T>> for String {
     fn eq(&self, other: &NullTerminated<'a, T>) -> bool {
         other == self
     }
 }
 
 /// Display the string content (excluding the null terminator).
-impl<T: Stringable + Clone + Copy + Into<u32> + Default + PartialEq> fmt::Display
-    for NullTerminated<'_, T>
-{
+impl<T: Stringable> fmt::Display for NullTerminated<'_, T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         for &c in self.0.iter().take_while(|&&c| c != T::default()) {
             if let Some(ch) = char::from_u32(c.into()) {
@@ -329,7 +297,7 @@ impl From<ComputeLengthError> for NullTerminatedError {
 /// Create a [`NullTerminated`] string from pointer to stringable data.
 ///
 /// This borrows from the pointer and does not allocate.
-impl<T: Stringable + Clone + PartialEq + Default> TryFrom<*const T> for NullTerminated<'_, T> {
+impl<T: Stringable> TryFrom<*const T> for NullTerminated<'_, T> {
     type Error = NullTerminatedError;
 
     /// # Safety
@@ -349,7 +317,7 @@ impl<T: Stringable + Clone + PartialEq + Default> TryFrom<*const T> for NullTerm
 /// Create a [`NullTerminated`] string from pointer to mutable stringable data.
 ///
 /// This copies the contents at the pointer and allocates.
-impl<T: Stringable + Clone + PartialEq + Default> TryFrom<*mut T> for NullTerminated<'_, T> {
+impl<T: Stringable> TryFrom<*mut T> for NullTerminated<'_, T> {
     type Error = NullTerminatedError;
 
     /// # Safety
@@ -366,8 +334,8 @@ impl<T: Stringable + Clone + PartialEq + Default> TryFrom<*mut T> for NullTermin
     }
 }
 
-/// Create from a borrowed slice (zero allocation).
-impl<'a, T: Stringable + PartialEq + Default + Clone> TryFrom<&'a [T]> for NullTerminated<'a, T> {
+/// Create a [`NullTerminated`] from a borrowed slice (zero allocation).
+impl<'a, T: Stringable> TryFrom<&'a [T]> for NullTerminated<'a, T> {
     type Error = NullTerminatedError;
 
     fn try_from(value: &'a [T]) -> Result<Self, Self::Error> {
@@ -379,8 +347,8 @@ impl<'a, T: Stringable + PartialEq + Default + Clone> TryFrom<&'a [T]> for NullT
     }
 }
 
-/// Create from an owned Vec.
-impl<T: Stringable + PartialEq + Default + Clone> TryFrom<Vec<T>> for NullTerminated<'static, T> {
+/// Create a [`NullTerminated`] from an owned Vec.
+impl<T: Stringable> TryFrom<Vec<T>> for NullTerminated<'static, T> {
     type Error = NullTerminatedError;
 
     fn try_from(value: Vec<T>) -> Result<Self, Self::Error> {
@@ -395,9 +363,7 @@ impl<T: Stringable + PartialEq + Default + Clone> TryFrom<Vec<T>> for NullTermin
 /// Obtain [`String`] from [`NullTerminated`].
 ///
 /// The null terminator is excluded from the resulting String.
-impl<'a, T: Stringable + Clone + Copy + Into<u32> + Default + PartialEq> From<NullTerminated<'a, T>>
-    for String
-{
+impl<'a, T: Stringable> From<NullTerminated<'a, T>> for String {
     fn from(value: NullTerminated<'a, T>) -> Self {
         value
             .0
@@ -409,7 +375,7 @@ impl<'a, T: Stringable + Clone + Copy + Into<u32> + Default + PartialEq> From<Nu
 }
 
 /// Convert a [`String`] into [`NullTerminated`].
-impl<T: Stringable + Clone + Default> From<String> for NullTerminated<'static, T> {
+impl<T: Stringable> From<String> for NullTerminated<'static, T> {
     fn from(value: String) -> Self {
         NullTerminated(Cow::Owned(
             value

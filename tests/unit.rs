@@ -17,7 +17,9 @@ mod tests {
         assert_eq!(str_u16_ptr.compute_length(0), Ok(5));
 
         // "Привет"
-        let str_u16_rus_ptr = b"\x1f\x04@\x048\x042\x045\x04B\x04\0\0".as_ptr().cast::<WCHAR>();
+        let str_u16_rus_ptr = b"\x1f\x04@\x048\x042\x045\x04B\x04\0\0"
+            .as_ptr()
+            .cast::<WCHAR>();
         assert_eq!(str_u16_rus_ptr.compute_length(0), Ok(6));
     }
 
@@ -60,7 +62,9 @@ mod tests {
     #[test]
     fn string_from_null_terminated() {
         let nt = NullTerminated::try_from(
-            b"\x1f\x04@\x048\x042\x045\x04B\x04\0\0".as_ptr().cast::<WCHAR>()
+            b"\x1f\x04@\x048\x042\x045\x04B\x04\0\0"
+                .as_ptr()
+                .cast::<WCHAR>(),
         );
         assert!(nt.is_ok());
 
@@ -980,7 +984,7 @@ mod tests {
         assert!(a >= a2);
 
         // Can be sorted
-        let mut vec = vec![b.clone(), a.clone()];
+        let mut vec = [b.clone(), a.clone()];
         vec.sort();
         assert_eq!(vec[0], a);
         assert_eq!(vec[1], b);
@@ -1074,4 +1078,201 @@ mod tests {
         assert_send::<MultiBuffer<'static, WCHAR>>();
         assert_sync::<MultiBuffer<'static, WCHAR>>();
     };
+
+    #[test]
+    fn multi_buffer_into_iter() {
+        let data: &[CHAR] = b"one\0two\0three\0\0";
+        let mb = MultiBuffer::try_from(data).unwrap();
+
+        let strings: Vec<String> = mb.into_iter().collect();
+        assert_eq!(strings.len(), 3);
+        assert_eq!(strings[0], "one");
+        assert_eq!(strings[1], "two");
+        assert_eq!(strings[2], "three");
+    }
+
+    #[test]
+    fn multi_buffer_into_iter_empty() {
+        let data: &[CHAR] = b"\0\0";
+        let mb = MultiBuffer::try_from(data).unwrap();
+
+        assert!(mb.into_iter().next().is_none());
+    }
+
+    #[test]
+    fn multi_buffer_into_iter_single() {
+        let data: &[CHAR] = b"only\0\0";
+        let mb = MultiBuffer::try_from(data).unwrap();
+
+        let strings: Vec<String> = mb.into_iter().collect();
+        assert_eq!(strings.len(), 1);
+        assert_eq!(strings[0], "only");
+    }
+
+    #[test]
+    fn multi_buffer_into_iter_wide() {
+        let data: Vec<WCHAR> = vec!['a' as u16, 'b' as u16, 0, 'c' as u16, 'd' as u16, 0, 0];
+        let mb: MultiBuffer<WCHAR> = MultiBuffer::try_from(data).unwrap();
+
+        let strings: Vec<String> = mb.into_iter().collect();
+        assert_eq!(strings.len(), 2);
+        assert_eq!(strings[0], "ab");
+        assert_eq!(strings[1], "cd");
+    }
+
+    #[test]
+    fn multi_buffer_into_iter_fused() {
+        let data: &[CHAR] = b"x\0\0";
+        let mb = MultiBuffer::try_from(data).unwrap();
+        let mut iter = mb.into_iter();
+
+        assert_eq!(iter.next(), Some("x".to_string()));
+        assert_eq!(iter.next(), None);
+        assert_eq!(iter.next(), None);
+        assert_eq!(iter.next(), None);
+    }
+
+    #[test]
+    fn multi_buffer_strings() {
+        let data: &[CHAR] = b"alpha\0beta\0gamma\0\0";
+        let mb = MultiBuffer::try_from(data).unwrap();
+
+        let strings: Vec<String> = mb.strings().collect();
+        assert_eq!(strings.len(), 3);
+        assert_eq!(strings[0], "alpha");
+        assert_eq!(strings[1], "beta");
+        assert_eq!(strings[2], "gamma");
+    }
+
+    #[test]
+    fn multi_buffer_strings_empty() {
+        let data: &[CHAR] = b"\0\0";
+        let mb = MultiBuffer::try_from(data).unwrap();
+
+        assert!(mb.strings().next().is_none());
+    }
+
+    #[test]
+    fn multi_buffer_strings_wide() {
+        let strings_input: &[&str] = &["hello", "world"];
+        let mb: MultiBuffer<WCHAR> = strings_input.into();
+
+        let strings: Vec<String> = mb.strings().collect();
+        assert_eq!(strings.len(), 2);
+        assert_eq!(strings[0], "hello");
+        assert_eq!(strings[1], "world");
+    }
+
+    #[test]
+    fn null_terminated_eq_unicode_wide() {
+        // "你好" in UTF-16
+        let data: Vec<WCHAR> = vec![0x4F60, 0x597D, 0];
+        let nt: NullTerminated<WCHAR> = NullTerminated::try_from(data).unwrap();
+
+        assert_eq!(nt, "你好");
+        assert_eq!("你好", nt);
+        assert_ne!(nt, "hello");
+    }
+
+    #[test]
+    fn null_terminated_eq_with_trailing_nulls() {
+        use std::num::NonZeroUsize;
+
+        let mut buf: NullTerminated<CHAR> = NullTerminated::zeroed(NonZeroUsize::new(100).unwrap());
+
+        unsafe {
+            let ptr = buf.as_mut_ptr();
+            *ptr = b'h';
+            *ptr.add(1) = b'i';
+        }
+
+        // Should compare against string content, not full buffer
+        assert_eq!(buf, "hi");
+        assert_ne!(buf, "hi\0\0\0");
+    }
+
+    #[test]
+    fn null_terminated_eq_different_buffer_sizes() {
+        use std::num::NonZeroUsize;
+
+        // Create from string (minimal buffer)
+        let nt1: NullTerminated<CHAR> = "hello".to_string().into();
+
+        // Create from zeroed buffer (large buffer)
+        let mut nt2: NullTerminated<CHAR> = NullTerminated::zeroed(NonZeroUsize::new(100).unwrap());
+        unsafe {
+            let ptr = nt2.as_mut_ptr();
+            for (i, &b) in b"hello".iter().enumerate() {
+                *ptr.add(i) = b;
+            }
+        }
+
+        // Different buffer sizes, same content - should be equal
+        assert_ne!(nt1.len_with_nul(), nt2.len_with_nul());
+        assert_eq!(nt1, nt2);
+    }
+
+    #[test]
+    fn null_terminated_hash_consistent_with_eq() {
+        use std::collections::HashSet;
+        use std::num::NonZeroUsize;
+
+        let nt1: NullTerminated<CHAR> = "test".to_string().into();
+
+        let mut nt2: NullTerminated<CHAR> = NullTerminated::zeroed(NonZeroUsize::new(50).unwrap());
+        unsafe {
+            let ptr = nt2.as_mut_ptr();
+            for (i, &b) in b"test".iter().enumerate() {
+                *ptr.add(i) = b;
+            }
+        }
+
+        // Equal values should hash the same
+        assert_eq!(nt1, nt2);
+
+        let mut set = HashSet::new();
+        set.insert(nt1);
+        assert!(set.contains(&nt2));
+    }
+
+    #[test]
+    fn null_terminated_ord_consistent_with_eq() {
+        use std::num::NonZeroUsize;
+
+        let nt1: NullTerminated<CHAR> = "abc".to_string().into();
+
+        let mut nt2: NullTerminated<CHAR> = NullTerminated::zeroed(NonZeroUsize::new(50).unwrap());
+        unsafe {
+            let ptr = nt2.as_mut_ptr();
+            for (i, &b) in b"abc".iter().enumerate() {
+                *ptr.add(i) = b;
+            }
+        }
+
+        // Equal values should compare as equal in ordering
+        assert_eq!(nt1.cmp(&nt2), std::cmp::Ordering::Equal);
+    }
+
+    #[test]
+    fn multi_buffer_skips_empty_strings() {
+        // Empty strings would create accidental double-null terminators
+        let strings: &[&str] = &["hello", "", "world"];
+        let mb: MultiBuffer<CHAR> = strings.into();
+
+        // Empty string should be skipped, not corrupt the buffer
+        let result: Vec<String> = mb.strings().collect();
+        assert_eq!(result.len(), 2);
+        assert_eq!(result[0], "hello");
+        assert_eq!(result[1], "world");
+    }
+
+    #[test]
+    fn multi_buffer_all_empty_strings() {
+        let strings: &[&str] = &["", "", ""];
+        let mb: MultiBuffer<CHAR> = strings.into();
+
+        // All empty strings skipped = empty buffer
+        assert!(mb.is_empty());
+        assert_eq!(mb.count(), 0);
+    }
 }
