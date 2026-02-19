@@ -3,13 +3,19 @@
 #[cfg(test)]
 mod tests {
     use wincorda::{
-        CHAR, ComputableLength, MultiBuffer, NullTerminated, WCHAR,
+        CHAR, ComputableLength, MultiBuffer, NullTerminated, UCHAR, WCHAR,
         error::{MultiBufferError, NullTerminatedError},
     };
 
+    /// Reinterpret a `&[u8]` byte string literal as `&[CHAR]` (`&[i8]`).
+    /// Safe for ASCII-only inputs (values 0–127).
+    fn cs(b: &[u8]) -> &[CHAR] {
+        unsafe { std::slice::from_raw_parts(b.as_ptr() as *const CHAR, b.len()) }
+    }
+
     #[test]
     fn compute_length_from_ptr() {
-        let str_u8_ptr: *const CHAR = b"hiii!\0" as _;
+        let str_u8_ptr = b"hiii!\0".as_ptr() as *const CHAR;
         assert_eq!(str_u8_ptr.compute_length(0), Ok(5));
 
         let str_u16: Vec<WCHAR> = b"hiii!\0".iter().copied().map(u16::from).collect();
@@ -25,33 +31,33 @@ mod tests {
 
     #[test]
     fn null_terminated_from_ptr() {
-        let str_ptr: *const CHAR = b"heeellloooo\0" as _;
+        let str_ptr = b"heeellloooo\0".as_ptr() as *const CHAR;
         let nt = NullTerminated::try_from(str_ptr);
         assert!(nt.is_ok());
 
         let nt = nt.unwrap();
         assert!(nt.is_borrowed());
-        assert_eq!(nt, b"heeellloooo\0".as_slice());
-        assert_ne!(nt, b"bleeh!\0".as_slice());
+        assert_eq!(nt, cs(b"heeellloooo\0"));
+        assert_ne!(nt, cs(b"bleeh!\0"));
     }
 
     #[test]
     fn null_terminated_no_null_term_slice() {
-        let wiii: &[CHAR] = b"wiii!".as_slice();
+        let wiii: &[CHAR] = cs(b"wiii!");
         let nt = NullTerminated::try_from(wiii);
         assert_eq!(nt, Err(NullTerminatedError::NoNullTerminator));
     }
 
     #[test]
     fn null_terminated_no_null_term_vec() {
-        let vec: Vec<CHAR> = b"wiii!".to_vec();
+        let vec: Vec<CHAR> = b"wiii!".iter().map(|&b| b as CHAR).collect();
         let nt = NullTerminated::try_from(vec);
         assert_eq!(nt, Err(NullTerminatedError::NoNullTerminator));
     }
 
     #[test]
     fn null_terminated_into_owned() {
-        let str_ptr: *const CHAR = b"hello\0" as _;
+        let str_ptr = b"hello\0".as_ptr() as *const CHAR;
         let borrowed = NullTerminated::try_from(str_ptr).unwrap();
         assert!(borrowed.is_borrowed());
 
@@ -75,26 +81,26 @@ mod tests {
 
     #[test]
     fn null_terminated_from_slice() {
-        let slice: &[CHAR] = b"borrowed\0";
+        let slice: &[CHAR] = cs(b"borrowed\0");
         let nt = NullTerminated::try_from(slice).unwrap();
         assert!(nt.is_borrowed()); // No allocation from slice
-        assert_eq!(nt, b"borrowed\0".as_slice());
+        assert_eq!(nt, cs(b"borrowed\0"));
 
-        let vec: Vec<CHAR> = b"owned\0".to_vec();
+        let vec: Vec<CHAR> = b"owned\0".iter().map(|&b| b as CHAR).collect();
         let nt = NullTerminated::try_from(vec).unwrap();
         assert!(nt.is_owned());
-        assert_eq!(nt, b"owned\0".as_slice());
+        assert_eq!(nt, cs(b"owned\0"));
     }
 
     #[test]
     fn null_terminated_from_string() {
         let nt: NullTerminated<CHAR> = "hoh".to_string().into();
-        assert_eq!(nt, b"hoh\0");
+        assert_eq!(nt, cs(b"hoh\0"));
     }
 
     #[test]
     fn null_terminated_eq_str() {
-        let nt: NullTerminated<CHAR> = NullTerminated::try_from(b"hello\0".as_slice()).unwrap();
+        let nt: NullTerminated<CHAR> = NullTerminated::try_from(cs(b"hello\0")).unwrap();
 
         assert_eq!(nt, "hello");
         assert_ne!(nt, "world");
@@ -102,14 +108,14 @@ mod tests {
         assert_ne!(nt, "hello!");
 
         // Empty string comparison
-        let empty_nt: NullTerminated<CHAR> = NullTerminated::try_from(b"\0".as_slice()).unwrap();
+        let empty_nt: NullTerminated<CHAR> = NullTerminated::try_from(cs(b"\0")).unwrap();
         assert_eq!(empty_nt, "");
         assert_ne!(empty_nt, "a");
     }
 
     #[test]
     fn null_terminated_eq_string() {
-        let nt: NullTerminated<CHAR> = NullTerminated::try_from(b"world\0".as_slice()).unwrap();
+        let nt: NullTerminated<CHAR> = NullTerminated::try_from(cs(b"world\0")).unwrap();
 
         assert_eq!(nt, "world".to_string());
         assert_ne!(nt, "hello".to_string());
@@ -117,7 +123,7 @@ mod tests {
         assert_ne!(nt, "world!".to_string());
 
         // Empty string comparison
-        let empty_nt: NullTerminated<CHAR> = NullTerminated::try_from(b"\0".as_slice()).unwrap();
+        let empty_nt: NullTerminated<CHAR> = NullTerminated::try_from(cs(b"\0")).unwrap();
         assert_eq!(empty_nt, String::new());
         assert_ne!(empty_nt, "x".to_string());
     }
@@ -143,7 +149,7 @@ mod tests {
     #[test]
     fn multi_buffer_from_ptr() {
         // "hello\0world\0\0" - two strings with double-null terminator
-        let data: &[CHAR] = b"hello\0world\0\0";
+        let data: &[CHAR] = cs(b"hello\0world\0\0");
         let ptr = data.as_ptr();
 
         let mb = MultiBuffer::try_from(ptr);
@@ -154,26 +160,26 @@ mod tests {
 
         let strings: Vec<_> = mb.iter().collect();
         assert_eq!(strings.len(), 2);
-        assert_eq!(strings[0], b"hello\0".as_slice());
-        assert_eq!(strings[1], b"world\0".as_slice());
+        assert_eq!(strings[0], cs(b"hello\0"));
+        assert_eq!(strings[1], cs(b"world\0"));
     }
 
     #[test]
     fn multi_buffer_iter() {
-        let data: &[CHAR] = b"one\0two\0three\0\0";
+        let data: &[CHAR] = cs(b"one\0two\0three\0\0");
         let mb = MultiBuffer::try_from(data).unwrap();
 
         let strings: Vec<_> = mb.iter().collect();
         assert_eq!(strings.len(), 3);
-        assert_eq!(strings[0], b"one\0".as_slice());
-        assert_eq!(strings[1], b"two\0".as_slice());
-        assert_eq!(strings[2], b"three\0".as_slice());
+        assert_eq!(strings[0], cs(b"one\0"));
+        assert_eq!(strings[1], cs(b"two\0"));
+        assert_eq!(strings[2], cs(b"three\0"));
     }
 
     #[test]
     fn multi_buffer_empty() {
         // Just double-null (empty multi-buffer)
-        let data: &[CHAR] = b"\0\0";
+        let data: &[CHAR] = cs(b"\0\0");
         let ptr = data.as_ptr();
 
         let mb = MultiBuffer::try_from(ptr);
@@ -185,14 +191,14 @@ mod tests {
 
     #[test]
     fn multi_buffer_single_string() {
-        let data: &[CHAR] = b"only\0\0";
+        let data: &[CHAR] = cs(b"only\0\0");
         let ptr = data.as_ptr();
 
         let mb = MultiBuffer::try_from(ptr).unwrap();
         let strings: Vec<_> = mb.iter().collect();
 
         assert_eq!(strings.len(), 1);
-        assert_eq!(strings[0], b"only\0".as_slice());
+        assert_eq!(strings[0], cs(b"only\0"));
     }
 
     #[test]
@@ -204,9 +210,9 @@ mod tests {
 
         let result: Vec<_> = mb.iter().collect();
         assert_eq!(result.len(), 3);
-        assert_eq!(result[0], b"foo\0".as_slice());
-        assert_eq!(result[1], b"bar\0".as_slice());
-        assert_eq!(result[2], b"baz\0".as_slice());
+        assert_eq!(result[0], cs(b"foo\0"));
+        assert_eq!(result[1], cs(b"bar\0"));
+        assert_eq!(result[2], cs(b"baz\0"));
     }
 
     #[test]
@@ -231,7 +237,7 @@ mod tests {
 
     #[test]
     fn multi_buffer_into_owned() {
-        let data: &[CHAR] = b"test\0\0";
+        let data: &[CHAR] = cs(b"test\0\0");
         let borrowed = MultiBuffer::try_from(data).unwrap();
         assert!(borrowed.is_borrowed());
 
@@ -241,7 +247,7 @@ mod tests {
 
     #[test]
     fn multi_buffer_to_vec() {
-        let data: &[CHAR] = b"a\0b\0c\0\0";
+        let data: &[CHAR] = cs(b"a\0b\0c\0\0");
         let mb = MultiBuffer::try_from(data).unwrap();
 
         let vec = mb.to_vec();
@@ -250,7 +256,7 @@ mod tests {
 
     #[test]
     fn multi_buffer_no_double_null_slice() {
-        let data: &[CHAR] = b"missing\0terminator";
+        let data: &[CHAR] = cs(b"missing\0terminator");
         let mb: Result<MultiBuffer<CHAR>, _> = MultiBuffer::try_from(data);
         assert!(mb.is_err());
         assert_eq!(mb.unwrap_err(), MultiBufferError::NoDoubleNullTerminator);
@@ -258,7 +264,7 @@ mod tests {
 
     #[test]
     fn multi_buffer_no_double_null_vec() {
-        let data: Vec<CHAR> = b"missing\0terminator".to_vec();
+        let data: Vec<CHAR> = b"missing\0terminator".iter().map(|&b| b as CHAR).collect();
         let mb: Result<MultiBuffer<CHAR>, _> = MultiBuffer::try_from(data);
         assert!(mb.is_err());
         assert_eq!(mb.unwrap_err(), MultiBufferError::NoDoubleNullTerminator);
@@ -273,9 +279,9 @@ mod tests {
 
         let result: Vec<_> = mb.iter().collect();
         assert_eq!(result.len(), 3);
-        assert_eq!(result[0], b"alpha\0".as_slice());
-        assert_eq!(result[1], b"beta\0".as_slice());
-        assert_eq!(result[2], b"gamma\0".as_slice());
+        assert_eq!(result[0], cs(b"alpha\0"));
+        assert_eq!(result[1], cs(b"beta\0"));
+        assert_eq!(result[2], cs(b"gamma\0"));
     }
 
     #[test]
@@ -287,13 +293,13 @@ mod tests {
 
         let result: Vec<_> = mb.iter().collect();
         assert_eq!(result.len(), 2);
-        assert_eq!(result[0], b"one\0".as_slice());
-        assert_eq!(result[1], b"two\0".as_slice());
+        assert_eq!(result[0], cs(b"one\0"));
+        assert_eq!(result[1], cs(b"two\0"));
     }
 
     #[test]
     fn multi_buffer_eq_str_slice() {
-        let data: &[CHAR] = b"hello\0world\0\0";
+        let data: &[CHAR] = cs(b"hello\0world\0\0");
         let mb = MultiBuffer::try_from(data).unwrap();
 
         let expected: &[&str] = &["hello", "world"];
@@ -311,7 +317,7 @@ mod tests {
 
     #[test]
     fn multi_buffer_eq_string_slice() {
-        let data: &[CHAR] = b"foo\0bar\0\0";
+        let data: &[CHAR] = cs(b"foo\0bar\0\0");
         let mb = MultiBuffer::try_from(data).unwrap();
 
         let expected: &[String] = &["foo".to_string(), "bar".to_string()];
@@ -323,7 +329,7 @@ mod tests {
 
     #[test]
     fn multi_buffer_eq_str_vec() {
-        let data: &[CHAR] = b"alpha\0beta\0\0";
+        let data: &[CHAR] = cs(b"alpha\0beta\0\0");
         let mb = MultiBuffer::try_from(data).unwrap();
 
         let expected: Vec<&str> = vec!["alpha", "beta"];
@@ -335,7 +341,7 @@ mod tests {
 
     #[test]
     fn multi_buffer_eq_string_vec() {
-        let data: &[CHAR] = b"one\0two\0three\0\0";
+        let data: &[CHAR] = cs(b"one\0two\0three\0\0");
         let mb = MultiBuffer::try_from(data).unwrap();
 
         let expected: Vec<String> = vec!["one".to_string(), "two".to_string(), "three".to_string()];
@@ -347,7 +353,7 @@ mod tests {
 
     #[test]
     fn multi_buffer_eq_empty() {
-        let data: &[CHAR] = b"\0\0";
+        let data: &[CHAR] = cs(b"\0\0");
         let mb = MultiBuffer::try_from(data).unwrap();
 
         let empty_slice: &[&str] = &[];
@@ -359,10 +365,10 @@ mod tests {
 
     #[test]
     fn null_terminated_display() {
-        let nt: NullTerminated<CHAR> = NullTerminated::try_from(b"hello\0".as_slice()).unwrap();
+        let nt: NullTerminated<CHAR> = NullTerminated::try_from(cs(b"hello\0")).unwrap();
         assert_eq!(format!("{nt}"), "hello");
 
-        let empty: NullTerminated<CHAR> = NullTerminated::try_from(b"\0".as_slice()).unwrap();
+        let empty: NullTerminated<CHAR> = NullTerminated::try_from(cs(b"\0")).unwrap();
         assert_eq!(format!("{empty}"), "");
     }
 
@@ -375,22 +381,22 @@ mod tests {
 
     #[test]
     fn multi_buffer_display() {
-        let data: &[CHAR] = b"foo\0bar\0baz\0\0";
+        let data: &[CHAR] = cs(b"foo\0bar\0baz\0\0");
         let mb = MultiBuffer::try_from(data).unwrap();
         assert_eq!(format!("{mb}"), "foo, bar, baz");
 
-        let single: &[CHAR] = b"only\0\0";
+        let single: &[CHAR] = cs(b"only\0\0");
         let mb_single = MultiBuffer::try_from(single).unwrap();
         assert_eq!(format!("{mb_single}"), "only");
 
-        let empty: &[CHAR] = b"\0\0";
+        let empty: &[CHAR] = cs(b"\0\0");
         let mb_empty = MultiBuffer::try_from(empty).unwrap();
         assert_eq!(format!("{mb_empty}"), "");
     }
 
     #[test]
     fn multi_buffer_as_ptr() {
-        let data: &[CHAR] = b"a\0b\0\0";
+        let data: &[CHAR] = cs(b"a\0b\0\0");
         let mb = MultiBuffer::try_from(data).unwrap();
 
         // as_ptr for FFI
@@ -400,40 +406,40 @@ mod tests {
         assert_eq!(mb.as_slice().len(), 5); // "a\0b\0\0"
         assert!(!mb.as_slice().is_empty());
 
-        let empty: &[CHAR] = b"\0\0";
+        let empty: &[CHAR] = cs(b"\0\0");
         let mb_empty = MultiBuffer::try_from(empty).unwrap();
         assert_eq!(mb_empty.as_slice().len(), 2);
     }
 
     #[test]
     fn multi_buffer_count() {
-        let data: &[CHAR] = b"a\0b\0c\0\0";
+        let data: &[CHAR] = cs(b"a\0b\0c\0\0");
         let mb = MultiBuffer::try_from(data).unwrap();
         assert_eq!(mb.count(), 3);
 
-        let single: &[CHAR] = b"only\0\0";
+        let single: &[CHAR] = cs(b"only\0\0");
         let mb_single = MultiBuffer::try_from(single).unwrap();
         assert_eq!(mb_single.count(), 1);
 
-        let empty: &[CHAR] = b"\0\0";
+        let empty: &[CHAR] = cs(b"\0\0");
         let mb_empty = MultiBuffer::try_from(empty).unwrap();
         assert_eq!(mb_empty.count(), 0);
     }
 
     #[test]
     fn multi_buffer_is_empty() {
-        let data: &[CHAR] = b"a\0b\0\0";
+        let data: &[CHAR] = cs(b"a\0b\0\0");
         let mb = MultiBuffer::try_from(data).unwrap();
         assert!(!mb.is_empty());
 
-        let empty: &[CHAR] = b"\0\0";
+        let empty: &[CHAR] = cs(b"\0\0");
         let mb_empty = MultiBuffer::try_from(empty).unwrap();
         assert!(mb_empty.is_empty());
     }
 
     #[test]
     fn null_terminated_symmetric_eq() {
-        let nt: NullTerminated<CHAR> = NullTerminated::try_from(b"hello\0".as_slice()).unwrap();
+        let nt: NullTerminated<CHAR> = NullTerminated::try_from(cs(b"hello\0")).unwrap();
 
         // Both directions work
         assert_eq!(nt, "hello");
@@ -462,7 +468,7 @@ mod tests {
             s.as_ref()
         }
 
-        let data: &[CHAR] = b"hello, world\0";
+        let data: &[CHAR] = cs(b"hello, world\0");
         let nt = NullTerminated::try_from(data).unwrap();
         assert_eq!(get_str(&nt), "hello, world");
     }
@@ -535,7 +541,11 @@ mod tests {
         // Simulate writing "hello" into the buffer (like a Windows API would)
         let data = b"hello";
         unsafe {
-            std::ptr::copy_nonoverlapping(data.as_ptr(), buf.as_mut_ptr(), data.len());
+            std::ptr::copy_nonoverlapping(
+                data.as_ptr() as *const CHAR,
+                buf.as_mut_ptr(),
+                data.len(),
+            );
         }
 
         // Buffer still has length 100
@@ -576,7 +586,7 @@ mod tests {
 
     #[test]
     fn null_terminated_as_ptr() {
-        let data: &[CHAR] = b"test\0";
+        let data: &[CHAR] = cs(b"test\0");
         let nt = NullTerminated::try_from(data).unwrap();
 
         // as_ptr should return the same pointer as the slice
@@ -589,15 +599,15 @@ mod tests {
 
         // Verify content through pointer
         unsafe {
-            assert_eq!(*ptr, b'o');
-            assert_eq!(*ptr.add(1), b'w');
+            assert_eq!(*ptr, b'o' as CHAR);
+            assert_eq!(*ptr.add(1), b'w' as CHAR);
         }
     }
 
     #[test]
     fn null_terminated_as_mut_ptr() {
         // Borrowed data becomes owned when as_mut_ptr is called
-        let data: &[CHAR] = b"test\0";
+        let data: &[CHAR] = cs(b"test\0");
         let mut nt = NullTerminated::try_from(data).unwrap();
         assert!(nt.is_borrowed());
 
@@ -614,10 +624,10 @@ mod tests {
     #[test]
     fn null_terminated_len() {
         // len() now returns string length (excluding null) - like str::len()
-        let nt: NullTerminated<CHAR> = NullTerminated::try_from(b"hello\0".as_slice()).unwrap();
+        let nt: NullTerminated<CHAR> = NullTerminated::try_from(cs(b"hello\0")).unwrap();
         assert_eq!(nt.len(), 5); // 5 chars (excluding null)
 
-        let empty: NullTerminated<CHAR> = NullTerminated::try_from(b"\0".as_slice()).unwrap();
+        let empty: NullTerminated<CHAR> = NullTerminated::try_from(cs(b"\0")).unwrap();
         assert_eq!(empty.len(), 0); // no chars
 
         // WCHAR
@@ -629,10 +639,10 @@ mod tests {
     #[test]
     fn null_terminated_len_with_nul() {
         // len_with_nul() returns buffer length (including null)
-        let nt: NullTerminated<CHAR> = NullTerminated::try_from(b"hello\0".as_slice()).unwrap();
+        let nt: NullTerminated<CHAR> = NullTerminated::try_from(cs(b"hello\0")).unwrap();
         assert_eq!(nt.len_with_nul(), 6); // 5 chars + null
 
-        let empty: NullTerminated<CHAR> = NullTerminated::try_from(b"\0".as_slice()).unwrap();
+        let empty: NullTerminated<CHAR> = NullTerminated::try_from(cs(b"\0")).unwrap();
         assert_eq!(empty.len_with_nul(), 1); // just null
 
         // WCHAR
@@ -643,10 +653,10 @@ mod tests {
 
     #[test]
     fn null_terminated_is_empty() {
-        let nt: NullTerminated<CHAR> = NullTerminated::try_from(b"hello\0".as_slice()).unwrap();
+        let nt: NullTerminated<CHAR> = NullTerminated::try_from(cs(b"hello\0")).unwrap();
         assert!(!nt.is_empty());
 
-        let empty: NullTerminated<CHAR> = NullTerminated::try_from(b"\0".as_slice()).unwrap();
+        let empty: NullTerminated<CHAR> = NullTerminated::try_from(cs(b"\0")).unwrap();
         assert!(empty.is_empty());
     }
 
@@ -655,7 +665,7 @@ mod tests {
         use std::num::NonZeroUsize;
 
         // Borrowed: capacity equals len_with_nul
-        let data: &[CHAR] = b"test\0";
+        let data: &[CHAR] = cs(b"test\0");
         let borrowed = NullTerminated::try_from(data).unwrap();
         assert_eq!(borrowed.capacity(), borrowed.len_with_nul());
         assert_eq!(borrowed.capacity(), 5);
@@ -672,33 +682,33 @@ mod tests {
 
     #[test]
     fn null_terminated_as_bytes() {
-        let data: &[CHAR] = b"hello\0";
+        let data: &[CHAR] = cs(b"hello\0");
         let nt = NullTerminated::try_from(data).unwrap();
 
         // as_bytes excludes null terminator (common case, like CStr::to_bytes)
-        assert_eq!(nt.as_bytes(), b"hello");
+        assert_eq!(nt.as_bytes(), cs(b"hello"));
         assert_eq!(nt.as_bytes().len(), 5);
 
         // Empty string
-        let empty: NullTerminated<CHAR> = NullTerminated::try_from(b"\0".as_slice()).unwrap();
-        assert_eq!(empty.as_bytes(), b"");
+        let empty: NullTerminated<CHAR> = NullTerminated::try_from(cs(b"\0")).unwrap();
+        assert_eq!(empty.as_bytes(), cs(b""));
         assert_eq!(empty.as_bytes().len(), 0);
     }
 
     #[test]
     fn null_terminated_as_bytes_with_nul() {
-        let data: &[CHAR] = b"hello\0";
+        let data: &[CHAR] = cs(b"hello\0");
         let nt = NullTerminated::try_from(data).unwrap();
 
         // as_bytes_with_nul includes null terminator (like CStr::to_bytes_with_nul)
-        assert_eq!(nt.as_bytes_with_nul(), b"hello\0");
+        assert_eq!(nt.as_bytes_with_nul(), cs(b"hello\0"));
         assert_eq!(nt.as_bytes_with_nul().len(), 6);
     }
 
     #[test]
     fn null_terminated_from_mut_ptr() {
         // Create mutable data
-        let mut data: Vec<CHAR> = b"mutable\0".to_vec();
+        let mut data: Vec<CHAR> = b"mutable\0".iter().map(|&b| b as CHAR).collect();
         let ptr: *mut CHAR = data.as_mut_ptr();
 
         // TryFrom<*mut T> copies the data
@@ -709,7 +719,7 @@ mod tests {
         assert_eq!(nt, "mutable");
 
         // Modifying original data doesn't affect the NullTerminated
-        data[0] = b'X';
+        data[0] = b'X' as CHAR;
         assert_eq!(nt, "mutable"); // Still "mutable", not "Xutable"
     }
 
@@ -736,14 +746,14 @@ mod tests {
 
     #[test]
     fn null_terminated_as_str() {
-        let data: &[CHAR] = b"hello, world\0";
+        let data: &[CHAR] = cs(b"hello, world\0");
         let nt = NullTerminated::try_from(data).unwrap();
 
         // as_str() is available for CHAR variant
         assert_eq!(nt.as_str(), "hello, world");
 
         // Empty
-        let empty: NullTerminated<CHAR> = NullTerminated::try_from(b"\0".as_slice()).unwrap();
+        let empty: NullTerminated<CHAR> = NullTerminated::try_from(cs(b"\0")).unwrap();
         assert_eq!(empty.as_str(), "");
     }
 
@@ -856,14 +866,14 @@ mod tests {
     #[test]
     fn null_terminated_from_slice_requires_null() {
         // Missing null terminator should fail
-        let no_null: &[CHAR] = b"missing";
+        let no_null: &[CHAR] = cs(b"missing");
         let result = NullTerminated::try_from(no_null);
         assert_eq!(result, Err(NullTerminatedError::NoNullTerminator));
     }
 
     #[test]
     fn null_terminated_from_vec_requires_null() {
-        let no_null: Vec<CHAR> = b"missing".to_vec();
+        let no_null: Vec<CHAR> = b"missing".iter().map(|&b| b as CHAR).collect();
         let result = NullTerminated::try_from(no_null);
         assert_eq!(result, Err(NullTerminatedError::NoNullTerminator));
     }
@@ -891,7 +901,7 @@ mod tests {
     #[test]
     fn multi_buffer_capacity() {
         // Borrowed: capacity equals slice length
-        let data: &[CHAR] = b"a\0b\0\0";
+        let data: &[CHAR] = cs(b"a\0b\0\0");
         let borrowed = MultiBuffer::try_from(data).unwrap();
         assert_eq!(borrowed.capacity(), 5);
 
@@ -914,7 +924,7 @@ mod tests {
     #[test]
     fn multi_buffer_eq_trait() {
         // Test that Eq is properly implemented (can be used in HashSet, etc.)
-        let data: &[CHAR] = b"a\0b\0\0";
+        let data: &[CHAR] = cs(b"a\0b\0\0");
         let mb1 = MultiBuffer::try_from(data).unwrap();
         let mb2 = MultiBuffer::try_from(data).unwrap();
 
@@ -929,7 +939,7 @@ mod tests {
     fn null_terminated_with_embedded_null_stops_at_first() {
         // Data with embedded null: "hel\0lo\0"
         // The string should stop at the first null
-        let data: &[CHAR] = b"hel\0lo\0";
+        let data: &[CHAR] = cs(b"hel\0lo\0");
         let nt = NullTerminated::try_from(data).unwrap();
 
         // len() counts up to first null
@@ -945,7 +955,7 @@ mod tests {
         // An empty string in the middle would look like consecutive nulls
         // which terminates the multi-buffer
         // This tests that "a\0\0b\0\0" stops after "a"
-        let data: &[CHAR] = b"a\0\0b\0\0";
+        let data: &[CHAR] = cs(b"a\0\0b\0\0");
         let mb = MultiBuffer::try_from(data).unwrap();
 
         // Should only find "a" - the \0\0 after it terminates
@@ -958,9 +968,9 @@ mod tests {
     fn null_terminated_hash() {
         use std::collections::HashSet;
 
-        let nt1: NullTerminated<CHAR> = NullTerminated::try_from(b"hello\0".as_slice()).unwrap();
-        let nt2: NullTerminated<CHAR> = NullTerminated::try_from(b"hello\0".as_slice()).unwrap();
-        let nt3: NullTerminated<CHAR> = NullTerminated::try_from(b"world\0".as_slice()).unwrap();
+        let nt1: NullTerminated<CHAR> = NullTerminated::try_from(cs(b"hello\0")).unwrap();
+        let nt2: NullTerminated<CHAR> = NullTerminated::try_from(cs(b"hello\0")).unwrap();
+        let nt3: NullTerminated<CHAR> = NullTerminated::try_from(cs(b"world\0")).unwrap();
 
         let mut set = HashSet::new();
         set.insert(nt1.clone());
@@ -973,9 +983,9 @@ mod tests {
 
     #[test]
     fn null_terminated_ord() {
-        let a: NullTerminated<CHAR> = NullTerminated::try_from(b"apple\0".as_slice()).unwrap();
-        let b: NullTerminated<CHAR> = NullTerminated::try_from(b"banana\0".as_slice()).unwrap();
-        let a2: NullTerminated<CHAR> = NullTerminated::try_from(b"apple\0".as_slice()).unwrap();
+        let a: NullTerminated<CHAR> = NullTerminated::try_from(cs(b"apple\0")).unwrap();
+        let b: NullTerminated<CHAR> = NullTerminated::try_from(cs(b"banana\0")).unwrap();
+        let a2: NullTerminated<CHAR> = NullTerminated::try_from(cs(b"apple\0")).unwrap();
 
         assert!(a < b);
         assert!(b > a);
@@ -994,9 +1004,9 @@ mod tests {
     fn multi_buffer_hash() {
         use std::collections::HashSet;
 
-        let data1: &[CHAR] = b"a\0b\0\0";
-        let data2: &[CHAR] = b"a\0b\0\0";
-        let data3: &[CHAR] = b"x\0y\0\0";
+        let data1: &[CHAR] = cs(b"a\0b\0\0");
+        let data2: &[CHAR] = cs(b"a\0b\0\0");
+        let data3: &[CHAR] = cs(b"x\0y\0\0");
 
         let mb1 = MultiBuffer::try_from(data1).unwrap();
         let mb2 = MultiBuffer::try_from(data2).unwrap();
@@ -1011,8 +1021,8 @@ mod tests {
 
     #[test]
     fn multi_buffer_ord() {
-        let data_a: &[CHAR] = b"aaa\0\0";
-        let data_b: &[CHAR] = b"bbb\0\0";
+        let data_a: &[CHAR] = cs(b"aaa\0\0");
+        let data_b: &[CHAR] = cs(b"bbb\0\0");
 
         let mb_a = MultiBuffer::try_from(data_a).unwrap();
         let mb_b = MultiBuffer::try_from(data_b).unwrap();
@@ -1024,13 +1034,13 @@ mod tests {
     #[test]
     fn multi_buffer_iter_size_hint() {
         // Empty buffer
-        let empty: &[CHAR] = b"\0\0";
+        let empty: &[CHAR] = cs(b"\0\0");
         let mb_empty = MultiBuffer::try_from(empty).unwrap();
         let iter = mb_empty.iter();
         assert_eq!(iter.size_hint(), (0, Some(0)));
 
         // Single string "abc\0\0" (5 bytes: 3 chars + 2 nulls)
-        let single: &[CHAR] = b"abc\0\0";
+        let single: &[CHAR] = cs(b"abc\0\0");
         let mb_single = MultiBuffer::try_from(single).unwrap();
         let iter = mb_single.iter();
         let (lower, upper) = iter.size_hint();
@@ -1038,7 +1048,7 @@ mod tests {
         assert!(upper.unwrap() >= 1);
 
         // Multiple strings "a\0b\0c\0\0" (7 bytes)
-        let multi: &[CHAR] = b"a\0b\0c\0\0";
+        let multi: &[CHAR] = cs(b"a\0b\0c\0\0");
         let mb_multi = MultiBuffer::try_from(multi).unwrap();
         let iter = mb_multi.iter();
         let (lower, upper) = iter.size_hint();
@@ -1049,7 +1059,7 @@ mod tests {
 
     #[test]
     fn multi_buffer_iter_fused() {
-        let data: &[CHAR] = b"a\0\0";
+        let data: &[CHAR] = cs(b"a\0\0");
         let mb = MultiBuffer::try_from(data).unwrap();
         let mut iter = mb.iter();
 
@@ -1081,7 +1091,7 @@ mod tests {
 
     #[test]
     fn multi_buffer_into_iter() {
-        let data: &[CHAR] = b"one\0two\0three\0\0";
+        let data: &[CHAR] = cs(b"one\0two\0three\0\0");
         let mb = MultiBuffer::try_from(data).unwrap();
 
         let strings: Vec<String> = mb.into_iter().collect();
@@ -1093,7 +1103,7 @@ mod tests {
 
     #[test]
     fn multi_buffer_into_iter_empty() {
-        let data: &[CHAR] = b"\0\0";
+        let data: &[CHAR] = cs(b"\0\0");
         let mb = MultiBuffer::try_from(data).unwrap();
 
         assert!(mb.into_iter().next().is_none());
@@ -1101,7 +1111,7 @@ mod tests {
 
     #[test]
     fn multi_buffer_into_iter_single() {
-        let data: &[CHAR] = b"only\0\0";
+        let data: &[CHAR] = cs(b"only\0\0");
         let mb = MultiBuffer::try_from(data).unwrap();
 
         let strings: Vec<String> = mb.into_iter().collect();
@@ -1122,7 +1132,7 @@ mod tests {
 
     #[test]
     fn multi_buffer_into_iter_fused() {
-        let data: &[CHAR] = b"x\0\0";
+        let data: &[CHAR] = cs(b"x\0\0");
         let mb = MultiBuffer::try_from(data).unwrap();
         let mut iter = mb.into_iter();
 
@@ -1134,7 +1144,7 @@ mod tests {
 
     #[test]
     fn multi_buffer_strings() {
-        let data: &[CHAR] = b"alpha\0beta\0gamma\0\0";
+        let data: &[CHAR] = cs(b"alpha\0beta\0gamma\0\0");
         let mb = MultiBuffer::try_from(data).unwrap();
 
         let strings: Vec<String> = mb.strings().collect();
@@ -1146,7 +1156,7 @@ mod tests {
 
     #[test]
     fn multi_buffer_strings_empty() {
-        let data: &[CHAR] = b"\0\0";
+        let data: &[CHAR] = cs(b"\0\0");
         let mb = MultiBuffer::try_from(data).unwrap();
 
         assert!(mb.strings().next().is_none());
@@ -1182,8 +1192,8 @@ mod tests {
 
         unsafe {
             let ptr = buf.as_mut_ptr();
-            *ptr = b'h';
-            *ptr.add(1) = b'i';
+            *ptr = b'h' as CHAR;
+            *ptr.add(1) = b'i' as CHAR;
         }
 
         // Should compare against string content, not full buffer
@@ -1203,7 +1213,7 @@ mod tests {
         unsafe {
             let ptr = nt2.as_mut_ptr();
             for (i, &b) in b"hello".iter().enumerate() {
-                *ptr.add(i) = b;
+                *ptr.add(i) = b as CHAR;
             }
         }
 
@@ -1223,7 +1233,7 @@ mod tests {
         unsafe {
             let ptr = nt2.as_mut_ptr();
             for (i, &b) in b"test".iter().enumerate() {
-                *ptr.add(i) = b;
+                *ptr.add(i) = b as CHAR;
             }
         }
 
@@ -1245,7 +1255,7 @@ mod tests {
         unsafe {
             let ptr = nt2.as_mut_ptr();
             for (i, &b) in b"abc".iter().enumerate() {
-                *ptr.add(i) = b;
+                *ptr.add(i) = b as CHAR;
             }
         }
 
@@ -1274,5 +1284,137 @@ mod tests {
         // All empty strings skipped = empty buffer
         assert!(mb.is_empty());
         assert_eq!(mb.count(), 0);
+    }
+
+    #[test]
+    fn null_terminated_from_uchar_array() {
+        // b"..." literals are &[u8; N] = &[UCHAR; N], so this exercises the new impl
+        let nt = NullTerminated::<CHAR>::try_from(b"hello\0");
+        assert!(nt.is_ok());
+        let nt = nt.unwrap();
+        assert!(nt.is_borrowed()); // zero-copy
+        assert_eq!(nt, "hello");
+    }
+
+    #[test]
+    fn null_terminated_from_uchar_array_empty() {
+        let nt = NullTerminated::<CHAR>::try_from(b"\0");
+        assert!(nt.is_ok());
+        let nt = nt.unwrap();
+        assert!(nt.is_empty());
+        assert_eq!(nt, "");
+    }
+
+    #[test]
+    fn null_terminated_from_uchar_array_no_null() {
+        let result = NullTerminated::<CHAR>::try_from(b"hello");
+        assert_eq!(result, Err(NullTerminatedError::NoNullTerminator));
+    }
+
+    #[test]
+    fn null_terminated_from_uchar_array_invalid_char() {
+        // 0x80 = 128, one above the valid 7-bit ASCII range
+        let result = NullTerminated::<CHAR>::try_from(b"\x80hi\0");
+        assert_eq!(result, Err(NullTerminatedError::InvalidCharacter));
+    }
+
+    #[test]
+    fn null_terminated_from_uchar_array_max_valid() {
+        // 0x7F = 127, highest valid value
+        let result = NullTerminated::<CHAR>::try_from(b"\x7f\0");
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn null_terminated_from_uchar_array_min_invalid() {
+        // 0x80 = 128, lowest invalid value
+        let result = NullTerminated::<CHAR>::try_from(b"\x80\0");
+        assert_eq!(result, Err(NullTerminatedError::InvalidCharacter));
+    }
+
+    #[test]
+    fn null_terminated_from_uchar_slice() {
+        let bytes: &[UCHAR] = b"world\0";
+        let nt = NullTerminated::<CHAR>::try_from(bytes);
+        assert!(nt.is_ok());
+        let nt = nt.unwrap();
+        assert!(nt.is_borrowed());
+        assert_eq!(nt, "world");
+    }
+
+    #[test]
+    fn null_terminated_from_uchar_slice_invalid_char() {
+        let bytes: &[UCHAR] = b"caf\xe9\0"; // 'é' = 0xE9, out of range
+        let result = NullTerminated::<CHAR>::try_from(bytes);
+        assert_eq!(result, Err(NullTerminatedError::InvalidCharacter));
+    }
+
+    #[test]
+    fn null_terminated_from_uchar_vec() {
+        let vec: Vec<UCHAR> = b"owned\0".to_vec();
+        let nt = NullTerminated::<CHAR>::try_from(vec);
+        assert!(nt.is_ok());
+        let nt = nt.unwrap();
+        assert!(nt.is_owned());
+        assert_eq!(nt, "owned");
+    }
+
+    #[test]
+    fn null_terminated_from_uchar_vec_no_null() {
+        let vec: Vec<UCHAR> = b"missing".to_vec();
+        let result = NullTerminated::<CHAR>::try_from(vec);
+        assert_eq!(result, Err(NullTerminatedError::NoNullTerminator));
+    }
+
+    #[test]
+    fn null_terminated_from_uchar_vec_invalid_char() {
+        let vec: Vec<UCHAR> = vec![0xFF, b'o', b'o', 0];
+        let result = NullTerminated::<CHAR>::try_from(vec);
+        assert_eq!(result, Err(NullTerminatedError::InvalidCharacter));
+    }
+
+    #[test]
+    fn null_terminated_from_uchar_nt_borrowed() {
+        let uchar_nt: NullTerminated<UCHAR> =
+            NullTerminated::try_from(b"test\0".as_slice()).unwrap();
+        assert!(uchar_nt.is_borrowed());
+
+        let char_nt = NullTerminated::<CHAR>::try_from(uchar_nt);
+        assert!(char_nt.is_ok());
+        let char_nt = char_nt.unwrap();
+        assert!(char_nt.is_borrowed());
+        assert_eq!(char_nt, "test");
+    }
+
+    #[test]
+    fn null_terminated_from_uchar_nt_owned() {
+        let vec: Vec<UCHAR> = b"owned\0".to_vec();
+        let uchar_nt: NullTerminated<UCHAR> = NullTerminated::try_from(vec).unwrap();
+        assert!(uchar_nt.is_owned());
+
+        let char_nt = NullTerminated::<CHAR>::try_from(uchar_nt);
+        assert!(char_nt.is_ok());
+        let char_nt = char_nt.unwrap();
+        assert!(char_nt.is_owned());
+        assert_eq!(char_nt, "owned");
+    }
+
+    #[test]
+    fn null_terminated_from_uchar_nt_invalid_char() {
+        let uchar_nt: NullTerminated<UCHAR> =
+            NullTerminated::try_from(b"\x90test\0".as_slice()).unwrap();
+        let result = NullTerminated::<CHAR>::try_from(uchar_nt);
+        assert_eq!(result, Err(NullTerminatedError::InvalidCharacter));
+    }
+
+    #[test]
+    fn null_terminated_uchar_array_delegates_to_slice() {
+        // Verify that the array impl and the slice impl produce identical results
+        let arr: &[UCHAR; 7] = b"hello\0x"; // Note: no trailing null but has \0 in middle
+        let slice: &[UCHAR] = arr.as_slice();
+        assert_eq!(
+            NullTerminated::<CHAR>::try_from(arr),
+            NullTerminated::<CHAR>::try_from(slice),
+        );
     }
 }

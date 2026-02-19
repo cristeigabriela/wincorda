@@ -21,8 +21,11 @@ pub use error::ComputeLengthError;
 pub use many::{MultiBuffer, MultiBufferIntoIter, MultiBufferIter};
 pub use single::NullTerminated;
 
-/// Windows CHAR type (8-bit).
-pub type CHAR = u8;
+/// Windows CHAR type (8-bit, 7-bit ASCII).
+pub type CHAR = i8;
+
+/// Windows UCHAR type (8-bit unsigned).
+pub type UCHAR = u8;
 
 /// Windows WCHAR type (16-bit).
 pub type WCHAR = u16;
@@ -43,9 +46,9 @@ pub(crate) const MAX_SCAN_BYTES: usize = 16 * 1024 * 1024;
 /// The supertraits include all bounds commonly needed for string operations:
 /// - `Clone + Copy`: Value semantics for character types
 /// - `PartialEq + Default`: Null terminator detection
-/// - `Into<u32>`: Unicode conversion for `String` output
-pub trait Stringable: Clone + Copy + PartialEq + Default + Into<u32> {
+pub trait Stringable: Clone + Copy + PartialEq + Default {
     fn from_char(c: char) -> Self;
+    fn to_u32(self) -> u32;
 }
 
 /// Implement Stringable for [`CHAR`]
@@ -53,12 +56,31 @@ impl Stringable for CHAR {
     fn from_char(c: char) -> Self {
         c as _
     }
+
+    fn to_u32(self) -> u32 {
+        (self as u8) as u32
+    }
+}
+
+/// Implement Stringable for [`UCHAR`]
+impl Stringable for UCHAR {
+    fn from_char(c: char) -> Self {
+        c as _
+    }
+
+    fn to_u32(self) -> u32 {
+        self as u32
+    }
 }
 
 /// Implement Stringable for [`WCHAR`]
 impl Stringable for WCHAR {
     fn from_char(c: char) -> Self {
         c as _
+    }
+
+    fn to_u32(self) -> u32 {
+        self as u32
     }
 }
 

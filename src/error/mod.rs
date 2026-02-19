@@ -24,6 +24,8 @@ pub enum NullTerminatedError {
     NoNullTerminator,
     #[error("Pointer points to unreadable or invalid memory")]
     UnreadableMemory,
+    #[error("Input contains a character outside the valid range for this type")]
+    InvalidCharacter,
 }
 
 #[derive(PartialEq, Eq, Error, Debug)]

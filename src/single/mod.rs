@@ -7,7 +7,7 @@ use std::hash::{Hash, Hasher};
 use std::num::NonZeroUsize;
 
 use crate::error::{ComputeLengthError, NullTerminatedError};
-use crate::{CHAR, ComputableLength, Stringable};
+use crate::{CHAR, ComputableLength, Stringable, UCHAR};
 
 /// "Null terminated" is a string type of stringable characters.
 ///
@@ -275,7 +275,7 @@ impl<'a, T: Stringable> PartialEq<NullTerminated<'a, T>> for String {
 impl<T: Stringable> fmt::Display for NullTerminated<'_, T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         for &c in self.0.iter().take_while(|&&c| c != T::default()) {
-            if let Some(ch) = char::from_u32(c.into()) {
+            if let Some(ch) = char::from_u32(c.to_u32()) {
                 write!(f, "{ch}")?;
             }
         }
@@ -334,6 +334,17 @@ impl<T: Stringable> TryFrom<*mut T> for NullTerminated<'_, T> {
     }
 }
 
+/// Create a [`NullTerminated`] from a borrowed fixed-size array (zero allocation).
+///
+/// Delegates to the slice impl after coercing `&[T; N]` to `&[T]`.
+impl<'a, T: Stringable, const N: usize> TryFrom<&'a [T; N]> for NullTerminated<'a, T> {
+    type Error = NullTerminatedError;
+
+    fn try_from(value: &'a [T; N]) -> Result<Self, Self::Error> {
+        NullTerminated::try_from(value.as_slice())
+    }
+}
+
 /// Create a [`NullTerminated`] from a borrowed slice (zero allocation).
 impl<'a, T: Stringable> TryFrom<&'a [T]> for NullTerminated<'a, T> {
     type Error = NullTerminatedError;
@@ -369,7 +380,7 @@ impl<'a, T: Stringable> From<NullTerminated<'a, T>> for String {
             .0
             .iter()
             .take_while(|&&c| c != T::default()) // Stop at null terminator
-            .filter_map(|&c| std::char::from_u32(c.into()))
+            .filter_map(|&c| std::char::from_u32(c.to_u32()))
             .collect()
     }
 }
@@ -387,9 +398,95 @@ impl<T: Stringable> From<String> for NullTerminated<'static, T> {
     }
 }
 
+/// Create a [`NullTerminated<CHAR>`] from a borrowed fixed-size `u8` array (zero allocation).
+///
+/// Delegates to the slice impl after coercing `&[UCHAR; N]` to `&[UCHAR]`.
+impl<'a, const N: usize> TryFrom<&'a [UCHAR; N]> for NullTerminated<'a, CHAR> {
+    type Error = NullTerminatedError;
+
+    fn try_from(value: &'a [UCHAR; N]) -> Result<Self, Self::Error> {
+        NullTerminated::try_from(value.as_slice())
+    }
+}
+
+/// Create a [`NullTerminated<CHAR>`] from a borrowed `u8` slice (zero allocation).
+///
+/// This lets you use `b"..."` byte string literals directly with the narrow char type.
+/// The bytes are reinterpreted in place — no allocation occurs.
+impl<'a> TryFrom<&'a [UCHAR]> for NullTerminated<'a, CHAR> {
+    type Error = NullTerminatedError;
+
+    fn try_from(value: &'a [UCHAR]) -> Result<Self, Self::Error> {
+        if !value.ends_with(&[0]) {
+            return Err(NullTerminatedError::NoNullTerminator);
+        }
+        if value.iter().any(|&b| b > 127) {
+            return Err(NullTerminatedError::InvalidCharacter);
+        }
+        // Safety: UCHAR (u8) and CHAR (i8) have identical size and alignment.
+        // All values are ≤ 127 so they are non-negative as i8.
+        let slice =
+            unsafe { std::slice::from_raw_parts(value.as_ptr() as *const CHAR, value.len()) };
+        Ok(NullTerminated(Cow::Borrowed(slice)))
+    }
+}
+
+/// Create a [`NullTerminated<CHAR>`] from an owned `u8` vec.
+///
+/// This lets you use `b"...".to_vec()` directly with the narrow char type.
+impl TryFrom<Vec<UCHAR>> for NullTerminated<'static, CHAR> {
+    type Error = NullTerminatedError;
+
+    fn try_from(value: Vec<UCHAR>) -> Result<Self, Self::Error> {
+        if !value.ends_with(&[0]) {
+            return Err(NullTerminatedError::NoNullTerminator);
+        }
+        if value.iter().any(|&b| b > 127) {
+            return Err(NullTerminatedError::InvalidCharacter);
+        }
+        // Safety: Vec<u8> and Vec<i8> have identical layout.
+        // All values are ≤ 127 so they are non-negative as i8.
+        let vec = unsafe {
+            let mut v = std::mem::ManuallyDrop::new(value);
+            Vec::from_raw_parts(v.as_mut_ptr() as *mut CHAR, v.len(), v.capacity())
+        };
+        Ok(NullTerminated(Cow::Owned(vec)))
+    }
+}
+
+/// Convert a [`NullTerminated<UCHAR>`] into a [`NullTerminated<CHAR>`].
+///
+/// Returns [`NullTerminatedError::InvalidCharacter`] if any byte exceeds 127.
+impl<'a> TryFrom<NullTerminated<'a, UCHAR>> for NullTerminated<'a, CHAR> {
+    type Error = NullTerminatedError;
+
+    fn try_from(value: NullTerminated<'a, UCHAR>) -> Result<Self, Self::Error> {
+        if value.0.iter().any(|&b| b > 127) {
+            return Err(NullTerminatedError::InvalidCharacter);
+        }
+        Ok(match value.0 {
+            Cow::Borrowed(slice) => {
+                // Safety: same layout; all values ≤ 127.
+                let reinterpreted = unsafe {
+                    std::slice::from_raw_parts(slice.as_ptr() as *const CHAR, slice.len())
+                };
+                NullTerminated(Cow::Borrowed(reinterpreted))
+            }
+            Cow::Owned(vec) => {
+                // Safety: same layout; all values ≤ 127.
+                let converted = unsafe {
+                    let mut v = std::mem::ManuallyDrop::new(vec);
+                    Vec::from_raw_parts(v.as_mut_ptr() as *mut CHAR, v.len(), v.capacity())
+                };
+                NullTerminated(Cow::Owned(converted))
+            }
+        })
+    }
+}
+
 /// Implement [`AsRef<str>`](AsRef) for [`NullTerminated<CHAR>`](NullTerminated).
 impl AsRef<str> for NullTerminated<'_, CHAR> {
     fn as_ref(&self) -> &str {
-        unsafe { str::from_utf8_unchecked(self.as_bytes()) }
+        unsafe { str::from_utf8_unchecked(std::mem::transmute(self.as_bytes())) }
     }
 }

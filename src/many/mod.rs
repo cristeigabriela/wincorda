@@ -172,7 +172,7 @@ impl<T: Stringable> Iterator for MultiBufferIntoIter<T> {
         Some(
             self.data[start..start + len]
                 .iter()
-                .filter_map(|&c| char::from_u32(c.into()))
+                .filter_map(|&c| char::from_u32(c.to_u32()))
                 .collect(),
         )
     }
@@ -272,6 +272,18 @@ impl<T: Stringable> TryFrom<*const T> for MultiBuffer<'_, T> {
         // Obtain final slice.
         let slice = unsafe { std::slice::from_raw_parts(value, length) };
         Ok(MultiBuffer(Cow::Borrowed(slice)))
+    }
+}
+
+/// Create a [`MultiBuffer`] from a mutable pointer to multi-buffer data.
+///
+/// Delegates to the `*const T` impl by casting; borrows from the pointer.
+impl<T: Stringable> TryFrom<*mut T> for MultiBuffer<'_, T> {
+    type Error = MultiBufferError;
+
+    #[allow(clippy::not_unsafe_ptr_arg_deref)]
+    fn try_from(value: *mut T) -> Result<Self, Self::Error> {
+        MultiBuffer::try_from(value.cast_const())
     }
 }
 
