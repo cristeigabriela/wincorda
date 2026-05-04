@@ -1,6 +1,6 @@
 [package]
 name = "wincorda"
-version = "0.2.0"
+version = "0.3.0"
 authors = ["Gabriela Cristei <cristei.g772@gmail.com>"]
 description = "A library to work with all types of Windows strings, in all scenarios."
 edition = "2024"
