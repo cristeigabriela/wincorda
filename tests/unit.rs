@@ -1,6 +1,7 @@
 #![cfg(windows)]
 
 #[cfg(test)]
+#[allow(clippy::manual_c_str_literals)]
 mod tests {
     use wincorda::{
         CHAR, ComputableLength, MultiBuffer, NullTerminated, UCHAR, WCHAR,
@@ -1405,6 +1406,134 @@ mod tests {
             NullTerminated::try_from(b"\x90test\0".as_slice()).unwrap();
         let result = NullTerminated::<CHAR>::try_from(uchar_nt);
         assert_eq!(result, Err(NullTerminatedError::InvalidCharacter));
+    }
+
+    #[test]
+    fn null_terminated_as_mut_slice_promotes_borrowed_to_owned() {
+        let data: Vec<WCHAR> = vec![1u16, 2, 0];
+        let slice: &[WCHAR] = data.as_slice();
+        let mut nt = NullTerminated::<WCHAR>::try_from(slice).unwrap();
+        assert!(nt.is_borrowed());
+
+        let s = nt.as_mut_slice();
+        assert_eq!(s.len(), 3);
+        s[0] = 99;
+
+        assert!(nt.is_owned());
+        assert_eq!(nt.as_bytes_with_nul(), &[99u16, 2, 0]);
+    }
+
+    #[test]
+    fn null_terminated_as_mut_slice_owned_zeroed() {
+        use std::num::NonZeroUsize;
+
+        let mut nt = NullTerminated::<WCHAR>::zeroed(NonZeroUsize::new(8).unwrap());
+        assert_eq!(nt.as_mut_slice().len(), 8);
+
+        let buf = nt.as_mut_slice();
+        buf[0] = 'h' as u16;
+        buf[1] = 'i' as u16;
+        // index 2 stays 0 (null terminator), rest of the buffer is also zeroed
+
+        nt.shrink_to_null();
+        assert_eq!(nt.len(), 2);
+        assert_eq!(nt.len_with_nul(), 3);
+        assert_eq!(nt, "hi");
+    }
+
+    #[test]
+    fn null_terminated_as_mut_slice_round_trip_ffi_shape() {
+        // Simulate an FFI function that fills a caller-provided &mut [u16] with
+        // a wide string + null terminator.
+        fn write_wide(out: &mut [WCHAR], chars: &str) -> usize {
+            let mut written = 0;
+            for (slot, ch) in out.iter_mut().zip(chars.chars()) {
+                *slot = ch as u16;
+                written += 1;
+            }
+            if written < out.len() {
+                out[written] = 0;
+            }
+            written
+        }
+
+        let arr: [WCHAR; 4] = [0; 4];
+        let mut nt = NullTerminated::<WCHAR>::try_from(arr.as_slice()).unwrap();
+        let n = write_wide(nt.as_mut_slice(), "abc");
+        assert_eq!(n, 3);
+
+        nt.shrink_to_null();
+        assert_eq!(format!("{nt}"), "abc");
+    }
+
+    #[test]
+    fn null_terminated_from_str_wide_matches_string() {
+        let from_str = NullTerminated::<WCHAR>::from("hello");
+        let from_string = NullTerminated::<WCHAR>::from(String::from("hello"));
+        assert_eq!(
+            from_str.as_bytes_with_nul(),
+            from_string.as_bytes_with_nul()
+        );
+    }
+
+    #[test]
+    fn null_terminated_from_cow_borrowed_wide_matches_string() {
+        use std::borrow::Cow;
+
+        let from_cow = NullTerminated::<WCHAR>::from(Cow::Borrowed("hello"));
+        let from_string = NullTerminated::<WCHAR>::from(String::from("hello"));
+        assert_eq!(
+            from_cow.as_bytes_with_nul(),
+            from_string.as_bytes_with_nul()
+        );
+    }
+
+    #[test]
+    fn null_terminated_from_cow_owned_wide_matches_string() {
+        use std::borrow::Cow;
+
+        let from_cow = NullTerminated::<WCHAR>::from(Cow::Owned(String::from("hello")));
+        let from_string = NullTerminated::<WCHAR>::from(String::from("hello"));
+        assert_eq!(
+            from_cow.as_bytes_with_nul(),
+            from_string.as_bytes_with_nul()
+        );
+    }
+
+    #[test]
+    fn null_terminated_from_str_wide_lengths() {
+        let nt = NullTerminated::<WCHAR>::from("hello");
+        assert_eq!(nt.len(), 5);
+        assert_eq!(nt.len_with_nul(), 6);
+        assert_eq!(*nt.as_bytes_with_nul().last().unwrap(), 0u16);
+    }
+
+    #[test]
+    fn null_terminated_from_str_wide_empty() {
+        let nt = NullTerminated::<WCHAR>::from("");
+        assert_eq!(nt.len(), 0);
+        assert_eq!(nt.len_with_nul(), 1);
+        assert_eq!(nt.as_bytes_with_nul(), &[0u16]);
+    }
+
+    #[test]
+    fn null_terminated_from_str_char_ascii() {
+        let nt = NullTerminated::<CHAR>::from("hello");
+        assert_eq!(nt.len(), 5);
+        assert_eq!(nt.len_with_nul(), 6);
+        assert_eq!(nt, "hello");
+        assert_eq!(nt, NullTerminated::<CHAR>::from(String::from("hello")));
+    }
+
+    #[test]
+    fn null_terminated_from_cow_path_to_string_lossy_shape() {
+        // Mirrors the motivating call site: `path.to_string_lossy()` returns
+        // `Cow<'_, str>` and callers should be able to feed it directly.
+        use std::borrow::Cow;
+
+        let lossy: Cow<'_, str> = Cow::Borrowed("C:\\Windows");
+        let nt = NullTerminated::<WCHAR>::from(lossy);
+        assert_eq!(nt, "C:\\Windows");
     }
 
     #[test]

@@ -138,6 +138,24 @@ impl<T: Stringable> NullTerminated<'_, T> {
         &self.0
     }
 
+    /// Returns the underlying buffer as a mutable slice, including the null
+    /// terminator.
+    ///
+    /// Useful for passing to FFI APIs that fill a caller-provided buffer (e.g.
+    /// shell APIs returning paths via `&mut [u16]`).
+    ///
+    /// # ⚠️ WARNING ⚠️
+    ///
+    /// **If the buffer is currently borrowed, this will clone the data to make
+    /// it owned.** Mirror the behavior of [`as_mut_ptr`](Self::as_mut_ptr).
+    ///
+    /// After the FFI call writes data, prefer
+    /// [`shrink_to_null`](Self::shrink_to_null) to truncate the buffer to the
+    /// actual content.
+    pub fn as_mut_slice(&mut self) -> &mut [T] {
+        self.0.to_mut().as_mut_slice()
+    }
+
     /// Shrinks the buffer to the first null terminator found.
     ///
     /// This should be called after a Windows API has written data into the buffer
@@ -385,9 +403,14 @@ impl<'a, T: Stringable> From<NullTerminated<'a, T>> for String {
     }
 }
 
-/// Convert a [`String`] into [`NullTerminated`].
-impl<T: Stringable> From<String> for NullTerminated<'static, T> {
-    fn from(value: String) -> Self {
+/// Convert a [`&str`](str) into [`NullTerminated`].
+///
+/// Allocates a new buffer; characters are mapped via [`Stringable::from_char`]
+/// and a null terminator is appended. For `T = WCHAR`, characters above
+/// `U+FFFF` are truncated to their low 16 bits — this is a `chars()`-based
+/// cast, not UTF-16 surrogate-pair encoding.
+impl<T: Stringable> From<&str> for NullTerminated<'static, T> {
+    fn from(value: &str) -> Self {
         NullTerminated(Cow::Owned(
             value
                 .chars()
@@ -395,6 +418,28 @@ impl<T: Stringable> From<String> for NullTerminated<'static, T> {
                 .chain(Some(T::default()))
                 .collect(),
         ))
+    }
+}
+
+/// Convert a [`Cow<'_, str>`](Cow) into [`NullTerminated`].
+///
+/// Always allocates a new buffer; the `Cow`'s ownership state is not preserved
+/// because the contents must be re-encoded into `T` and null-terminated.
+/// See [`From<&str>`](#impl-From<%26str>-for-NullTerminated<'static,+T>) for
+/// details about character truncation when `T = WCHAR`.
+impl<T: Stringable> From<Cow<'_, str>> for NullTerminated<'static, T> {
+    fn from(value: Cow<'_, str>) -> Self {
+        Self::from(&*value)
+    }
+}
+
+/// Convert a [`String`] into [`NullTerminated`].
+///
+/// See [`From<&str>`](#impl-From<%26str>-for-NullTerminated<'static,+T>) for
+/// details about character truncation when `T = WCHAR`.
+impl<T: Stringable> From<String> for NullTerminated<'static, T> {
+    fn from(value: String) -> Self {
+        Self::from(value.as_str())
     }
 }
 
@@ -487,6 +532,6 @@ impl<'a> TryFrom<NullTerminated<'a, UCHAR>> for NullTerminated<'a, CHAR> {
 /// Implement [`AsRef<str>`](AsRef) for [`NullTerminated<CHAR>`](NullTerminated).
 impl AsRef<str> for NullTerminated<'_, CHAR> {
     fn as_ref(&self) -> &str {
-        unsafe { str::from_utf8_unchecked(std::mem::transmute(self.as_bytes())) }
+        unsafe { str::from_utf8_unchecked(std::mem::transmute::<&[CHAR], &[u8]>(self.as_bytes())) }
     }
 }
